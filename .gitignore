@@ -1,0 +1,106 @@
+# ==============================================================================
+# Git Ignore Configuration for AdaMem Phase 1
+# ==============================================================================
+
+# --- Python Bytecode & Cache ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# --- Large Experiment Runs & Artifacts ---
+experiments/
+experiments_dev/
+experiments_*/
+
+# Large binary dumps (hidden states, turn embeddings, tensors)
+*.npy
+*.npz
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.onnx
+
+# --- Database & SQLite Indexes ---
+# Note: db/ contains Python source code (db/index.py, db/__init__.py).
+# We ignore generated databases while preserving code files.
+db/*.sqlite
+db/*.sqlite3
+db/*.db
+db/*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# --- Generated Datasets (Uncomment if you want to exclude generated training CSVs) ---
+datasets_dev/
+datasets/
+
+# --- Model Checkpoints & Pretrained Weights ---
+checkpoints/
+models/
+weights/
+
+# --- Hugging Face & Caching ---
+.cache/
+huggingface/
+
+# --- Experiment Tracking & Logs ---
+*.log
+logs/
+wandb/
+
+# --- Virtual Environments ---
+.venv/
+venv/
+ENV/
+env/
+env.bak/
+venv.bak/
+
+# --- Environment Variables & Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Unit Testing & Coverage ---
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# --- IDE & Editor Settings ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Operating System Files ---
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db

@@ -1,0 +1,5 @@
+See evaluator/evaluator.py::SIMPLE_JUDGE_RUBRIC_TEMPLATE (kept in code for now
+so prompt_version stays tied to code_version during the pilot). This file is
+a placeholder so configs/phase1_pilot.yaml's rubric_template_path resolves to
+something real; move the template here as a standalone file once you start
+iterating on rubric wording independently of code changes.

@@ -1,0 +1,87 @@
+experiment:
+  name: adamem_phase1_dev
+  version: "dev"
+  description: "Pilot-scale validation run: infra correctness + label-generation dry run"
+
+# --- Decoding determinism strategy ------------------------------------------------
+# Pilot phase: temperature=0 (greedy) for ALL task types, including open-ended ones.
+# Rationale: removes sampling as a confound while validating infra; revisit before
+# full-scale run if diversity of responses becomes a research question for
+# implicit-reward tasks specifically.
+decoding_determinism:
+  mode: "greedy_all_tasks"
+  notes: "temperature=0 everywhere during pilot; sampled decoding deferred to full-scale config"
+
+strategies:
+  - rag
+  - episodic
+  - mem1
+
+# --- Embedding model for Flat RAG ---------------------------------------------------
+embedding:
+  model: "BAAI/bge-small-en-v1.5"   # small, CPU-friendly, swap for larger model at scale
+  dim: 384
+  normalize: true
+  similarity: "cosine"
+
+# --- Episodic memory reflection policy ----------------------------------------------
+episodic:
+  reflection_trigger: "interval"      # "interval" | "importance_threshold" | "turn_count"
+  reflection_interval_turns: 5        # synthesize a reflection every 5 turns
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+
+# --- MEM1 working-state cap -----------------------------------------------------
+mem1:
+  is_state_max_tokens: 512
+  checkpoint: "public"   # "public" | "sft" | "grpo" — pilot uses public checkpoint (fallback strategy)
+
+# --- Tool replay ---------------------------------------------------------------
+tool_mode:
+  replay: true
+  strict: true   # error (not silently skip) if a tool call has no recorded replay match
+
+# --- Judge (simple, local, to be scaled later) -----------------------------------
+judge:
+  model: "Qwen2.5-1.5B-Instruct"     # same backbone as agent, for now — documented limitation
+  judge_version: "judge_v1_simple"
+  rubric_template_path: "evaluator/rubrics/judge_v1_simple.txt"
+  known_limitation: "Self-judging with the same backbone model risks correlated bias. Scale to a separate/stronger judge model before drawing strong conclusions from implicit-reward results."
+
+evaluation:
+  primary_metric: task_success
+  tie_breaker: answer_accuracy
+
+# --- Pilot scale (Stage B/C/D) ---------------------------------------------------
+pilot:
+  benchmarks: ["locomo_mini"]     # small held-out slice; see benchmarks/README.md
+  sessions_per_benchmark: 3
+  seeds: [1337]                   # single seed for pilot; full config will use [1337, 2024, 7]
+  max_turns_per_session: 12
+
+versions:
+  code_version: "unset-run-git-rev-parse"
+  prompt_version: "prompt_v1"
+  dataset_version: "unset"
+  evaluation_version: "eval_v1"
+  labeling_version: "label_v1"
+
+model:
+  hf_name: "Qwen/Qwen2.5-1.5B-Instruct"
+  backbone: "Qwen2.5-1.5B-Instruct"
+  generation_backend: "transformers"
+  device: "cpu"
+  dtype: "float32"
+  quantization: "none"
+  temperature: 0.0
+  top_p: 1.0
+  max_new_tokens: 64          # short, CPU is slow
+  hidden_state_layer: -1
+
+paths:
+  experiments_root: "experiments_dev"
+  datasets_root: "datasets_dev"
+  db_path: "db/experiments_dev.sqlite"

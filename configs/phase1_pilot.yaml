@@ -1,0 +1,93 @@
+# AdaMem Phase 1 — PILOT configuration
+#
+# This is the frozen experimental protocol for the pilot run (Stage B/C/D in the plan).
+# Every field here is structurally identical to what the full-scale config will contain —
+# scaling up later means changing values (session counts, seeds), not code or schema.
+#
+# DO NOT hand-edit this file mid-experiment. Copy it to a new version if you need to
+# change anything after runs have started (config_hash is part of experiment_id).
+
+experiment:
+  name: adamem_phase1_pilot
+  version: "v1"
+  description: "Pilot-scale validation run: infra correctness + label-generation dry run"
+
+model:
+  backbone: "Qwen2.5-7B-Instruct"
+  # Generation backend is intentionally decoupled from hidden-state extraction backend.
+  # See llm/qwen_wrapper.py docstring for why.
+  generation_backend: "transformers"   # "transformers" | "mlx" (mlx has no hidden-state extraction path yet)
+  hidden_state_backend: "transformers" # must stay "transformers" until an MLX hidden-state API exists
+  quantization: "4bit"                 # bitsandbytes nf4, for RTX 3060 6GB fit
+  dtype: "float16"
+  temperature: 0.0                     # deterministic for exact-match / reproducibility during pilot
+  top_p: 1.0
+  max_new_tokens: 512
+  hidden_state_layer: -1                # final transformer layer
+  hidden_state_dim: 4096
+
+# --- Decoding determinism strategy ------------------------------------------------
+# Pilot phase: temperature=0 (greedy) for ALL task types, including open-ended ones.
+# Rationale: removes sampling as a confound while validating infra; revisit before
+# full-scale run if diversity of responses becomes a research question for
+# implicit-reward tasks specifically.
+decoding_determinism:
+  mode: "greedy_all_tasks"
+  notes: "temperature=0 everywhere during pilot; sampled decoding deferred to full-scale config"
+
+strategies:
+  - rag
+  - episodic
+  - mem1
+
+# --- Embedding model for Flat RAG ---------------------------------------------------
+embedding:
+  model: "BAAI/bge-small-en-v1.5"   # small, CPU-friendly, swap for larger model at scale
+  dim: 384
+  normalize: true
+  similarity: "cosine"
+
+# --- Episodic memory reflection policy ----------------------------------------------
+episodic:
+  reflection_trigger: "interval"      # "interval" | "importance_threshold" | "turn_count"
+  reflection_interval_turns: 5        # synthesize a reflection every 5 turns
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+
+# --- MEM1 working-state cap -----------------------------------------------------
+mem1:
+  is_state_max_tokens: 512
+  checkpoint: "public"   # "public" | "sft" | "grpo" — pilot uses public checkpoint (fallback strategy)
+
+# --- Tool replay ---------------------------------------------------------------
+tool_mode:
+  replay: true
+  strict: true   # error (not silently skip) if a tool call has no recorded replay match
+
+# --- Judge (simple, local, to be scaled later) -----------------------------------
+judge:
+  model: "Qwen2.5-7B-Instruct"     # same backbone as agent, for now — documented limitation
+  judge_version: "judge_v1_simple"
+  rubric_template_path: "evaluator/rubrics/judge_v1_simple.txt"
+  known_limitation: "Self-judging with the same backbone model risks correlated bias. Scale to a separate/stronger judge model before drawing strong conclusions from implicit-reward results."
+
+evaluation:
+  primary_metric: task_success
+  tie_breaker: answer_accuracy
+
+# --- Pilot scale (Stage B/C/D) ---------------------------------------------------
+pilot:
+  benchmarks: ["locomo_mini"]     # small held-out slice; see benchmarks/README.md
+  sessions_per_benchmark: 3
+  seeds: [1337]                   # single seed for pilot; full config will use [1337, 2024, 7]
+  max_turns_per_session: 12
+
+versions:
+  code_version: "unset-run-git-rev-parse"
+  prompt_version: "prompt_v1"
+  dataset_version: "unset"
+  evaluation_version: "eval_v1"
+  labeling_version: "label_v1"
