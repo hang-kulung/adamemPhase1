@@ -1,117 +1,58 @@
-"""
-Generates the Importance Scorer dataset (plan §26-§28).
+"""Importance Scorer dataset. Raw evidence is stored next to two derived labels so the rule can
+change later without rerunning any model:
 
-Retrospective rule (from proposal, kept as label_rule_version="v1" so it can
-be revised without rerunning Qwen — plan §28):
-    retrieved later AND used in a correct answer -> 8
-    retrieved later, answer not correct           -> 5
-    never retrieved                                -> 3
+    label              v1 retrieval rule: retrieved later and used correctly -> 8, retrieved -> 5, never -> 3
+    label_evidence_v1  8 if the turn is gold evidence for some question, else 3 (independent of how
+                       good the retriever was)
 
-Raw evidence (retrieved_count_later, used_in_correct_answer) is stored
-alongside the derived label so the rule can change later.
-
-Each row links to its 4096-dim hidden state via hidden_states/manifest.json
-rather than embedding the vector inline (plan §27).
+Rows are RAG/Episodic raw memories (reflections are skipped: their hidden state would be the
+turn's, not the reflection text's; MEM1 has no gated write). Hidden states are linked through the
+manifest, with hidden_state_source = "observation" (ingest turns) or "response" (answered turns).
+The same turn appears once per strategy/seed, so aggregate per (session_id, turn_id) when training.
 """
 from __future__ import annotations
 
-import csv
 import json
 from pathlib import Path
-from typing import Any
 
-from labeling.write_mlp_labels import _lineage_for_strategy
-
-
-def _retrieval_count_later(run_dir: Path, memory_id: str, written_turn_id: str) -> int:
-    retrieval_path = run_dir / "retrieval.json"
-    if not retrieval_path.exists():
-        return 0
-    with open(retrieval_path) as f:
-        retrievals = json.load(f)
-    turn_order = [r["turn_id"] for r in retrievals]
-    if written_turn_id not in turn_order:
-        return 0
-    write_idx = turn_order.index(written_turn_id)
-    count = 0
-    for r in retrievals[write_idx + 1:]:
-        if any(item["memory_id"] == memory_id for item in r.get("retrieved_items", [])):
-            count += 1
-    return count
+from labeling.common import assign_splits, hidden_dim, iter_runs, memory_lineage, write_csv
 
 
-def _derive_label(retrieval_count: int, used_in_correct_answer: bool, rule_version: str = "v1") -> float:
-    if rule_version != "v1":
-        raise ValueError(f"Unknown label_rule_version {rule_version}")
-    if retrieval_count > 0 and used_in_correct_answer:
-        return 8.0
-    if retrieval_count > 0:
-        return 5.0
-    return 3.0
+def _label_v1(count: int, used: bool) -> float:
+    return 8.0 if (count > 0 and used) else 5.0 if count > 0 else 3.0
 
 
-def generate_importance_dataset(experiments_root: Path, output_dir: Path, label_rule_version: str = "v1") -> Path:
+def generate_importance_dataset(experiments_root: Path, output_dir: Path, split_seed: int = 1337) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    rows: list[dict[str, Any]] = []
-
-    for strategy in ("rag", "episodic"):  # MEM1 has no discrete "writes" comparable to importance-gated stores
-        for run_dir in (experiments_root / "raw").rglob(f"{strategy}/seed*"):
-            manifest_path = run_dir / "hidden_states" / "manifest.json"
-            if not manifest_path.exists():
+    runs = list(iter_runs(experiments_root, strategies=("rag", "episodic")))
+    splits = assign_splits([r["group_id"] for r in runs], split_seed)
+    rows = []
+    for run in runs:
+        for memory_id, info in memory_lineage(run).items():
+            hs = run["hs_manifest"].get(info["written_turn_id"])
+            if info["is_reflection"] or hs is None:
                 continue
-            with open(manifest_path) as f:
-                hs_manifest = {m["turn_id"]: m["path"] for m in json.load(f)}
-
-            lineage = _lineage_for_strategy(run_dir)
-            for memory_id, info in lineage.items():
-                written_turn_id = info["written_turn_id"]
-                if written_turn_id not in hs_manifest:
-                    continue  # no hidden state captured for this turn — skip, don't fabricate
-
-                retrieval_count = _retrieval_count_later(run_dir, memory_id, written_turn_id)
-                label = _derive_label(retrieval_count, info["used_in_correct_answer"], label_rule_version)
-
-                rows.append(
-                    {
-                        "example_id": f"imp_{run_dir.parent.parent.name}_{memory_id}",
-                        "session_id": run_dir.parent.parent.name,
-                        "strategy": strategy,
-                        "turn_id": written_turn_id,
-                        "hidden_state_path": str((run_dir / hs_manifest[written_turn_id]).relative_to(experiments_root)),
-                        "retrieval_count_later": retrieval_count,
-                        "used_in_correct_answer": info["used_in_correct_answer"],
-                        "label": label,
-                        "label_rule_version": label_rule_version,
-                    }
-                )
-
-    out_path = output_dir / "labels.csv"
-    if rows:
-        with open(out_path, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-            w.writeheader()
-            w.writerows(rows)
-
-    tier_counts = {"0-5": 0, "6-8": 0, "9-10": 0}
+            rows.append({
+                "example_id": f"imp_{run['session_id']}_seed{run['seed']}_{memory_id}",
+                "session_id": run["session_id"], "group_id": run["group_id"], "split": splits[run["group_id"]],
+                "strategy": run["strategy"], "seed": run["seed"], "turn_id": info["written_turn_id"],
+                "hidden_state_path": str((run["run_dir"] / hs["path"]).relative_to(experiments_root)),
+                "hidden_state_source": hs.get("source"),
+                "retrieval_count_later": info["retrieval_count_later"],
+                "used_in_correct_answer": info["used_in_correct_answer"],
+                "evidence_used_correctly": info["evidence_used_correctly"],
+                "is_gold_evidence": info["is_gold_evidence"],
+                "num_questions_depending": info["num_questions_depending"],
+                "label": _label_v1(info["retrieval_count_later"], info["used_in_correct_answer"]),
+                "label_evidence_v1": 8.0 if info["is_gold_evidence"] else 3.0,
+                "label_rule_version": "v1"})
+    write_csv(output_dir / "labels.csv", rows)
+    tiers = {"0-5": 0, "6-8": 0, "9-10": 0}
     for r in rows:
-        label = r["label"]
-        if label <= 5:
-            tier_counts["0-5"] += 1
-        elif label <= 8:
-            tier_counts["6-8"] += 1
-        else:
-            tier_counts["9-10"] += 1
-
-    metadata = {
-        "num_examples": len(rows),
-        "label_rule_version": label_rule_version,
-        "tier_distribution": tier_counts,
-        "hidden_state_dim": 4096,
-        "note": "MEM1 excluded — its <IS> updates are unconditional (no tiered "
-                "write-back concept), so there's no comparable importance-gated "
-                "write event to label for that strategy in Phase 1.",
-    }
+        tiers["0-5" if r["label"] <= 5 else "6-8" if r["label"] <= 8 else "9-10"] += 1
     with open(output_dir / "metadata.json", "w") as f:
-        json.dump(metadata, f, indent=2)
-
-    return out_path
+        json.dump({"num_examples": len(rows), "tier_distribution_v1": tiers,
+                   "hidden_state_dim": hidden_dim(experiments_root), "label_rule_version": "v1",
+                   "alternative_label": "label_evidence_v1 (gold-evidence based)",
+                   "split_unit": "group_id (conversation)"}, f, indent=2)
+    return output_dir / "labels.csv"

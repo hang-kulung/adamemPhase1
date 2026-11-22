@@ -1,0 +1,73 @@
+# AdaMem Phase 1 - LoCoMo DEV configuration (small model on CPU, pipeline testing only).
+# For the real run copy this file and change: model.* (7B, cuda, float16, 4bit), benchmark.num_windows,
+# benchmark.conv_ids, pilot.seeds, paths.*. Do not edit a config after runs have started.
+
+experiment:
+  name: adamem_phase1_locomo_15b
+  version: "dev"
+
+model:
+  hf_name: "Qwen/Qwen2.5-1.5B-Instruct"
+  backbone: "Qwen2.5-1.5B-Instruct"
+  generation_backend: "transformers"   # "mock" for plumbing tests (or pass --mock)
+  device: "cpu"
+  dtype: "float32"
+  quantization: "none"
+  temperature: 0.0                     # greedy: with temperature 0 extra seeds give identical outputs
+  max_new_tokens: 48                   # answers are short (RAG / Episodic and the reflection call use their own caps)
+
+strategies: [rag, episodic]
+
+embedding:
+  model: "BAAI/bge-small-en-v1.5"      # "hash" = no-semantics stand-in (set automatically by --mock)
+  dim: 384
+
+rag:
+  top_k: 5
+
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights: {recency: 0.34, relevance: 0.33, importance: 0.33}
+  top_k: 5
+  reflection_max_new_tokens: 120
+
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320                  # the state rewrite needs more room than a short answer
+  checkpoint: "base"                   # base Qwen + prompt; load the SFT adapter for the real MEM1 run
+
+tool_mode:
+  replay: true
+  strict: true
+
+benchmark:
+  name: locomo
+  data_path: "benchmarks/locomo/data/locomo10.json"
+  window_sessions: 1                   # 1 LoCoMo session (~21 turns) per sequence
+  categories: [1, 2, 3, 4]             # 5 = adversarial, excluded in Phase 1
+  conv_ids: null                # null = all 10 conversations
+  num_windows: 20                      # null = every window that has >= min_questions
+  min_questions: 3
+  window_seed: 1337
+  session_ids: null                    # or an explicit list, e.g. ["locomo_conv-26_s01"]
+
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+  success_f1: 0.5                      # a question counts as solved when token-F1 >= 0.5 (raw F1 is always saved)
+
+pilot:
+  seeds: [1337]
+
+logging:
+  export_memory_state: true
+
+paths:
+  experiments_root: "experiments_locomo_15b"
+  datasets_root: "datasets_locomo_15b"
+  db_path: "db/experiments_locomo_15b.sqlite"
+
+versions:
+  prompt_version: "prompt_v2_locomo"
+  evaluation_version: "locomo_f1_official"
+  labeling_version: "label_v2"

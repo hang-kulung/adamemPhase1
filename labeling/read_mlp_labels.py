@@ -1,138 +1,82 @@
-"""
-Generates the Read MLP training dataset from raw artifacts + comparison
-results only — no Qwen calls (plan §23, Stage C dry-run requirement).
+"""Read MLP dataset from raw artifacts (no model calls).
 
-12 features (per proposal Table 3-2 / plan §23), extracted from turn 1 of the
-canonical session (any strategy's turn 1 works since observation/turn content
-is identical across strategies by construction):
-
-  1. task_type_factual (one-hot)
-  2. task_type_planning (one-hot)
-  3. task_type_tool_use (one-hot)
-  4. query_length (normalized token count)
-  5. turn_number (relative position)
-  6. time_reference (0/1)
-  7. tool_keyword (0/1)
-  8. planning_keyword (0/1)
-  9. recency_bias (age of previously retrieved info; 0 at turn 1)
-  10. retrieval_confidence (top retrieval score; 0 at turn 1, no memory yet)
-  11. topic_drift (semantic change vs previous turn; 0 at turn 1)
-  12. proxy_reward (quality score from previous interaction; 0 at turn 1)
+train.csv           one row per scored query turn: strategy-independent features of the query and
+                    the label = strategy with the best (success, score); ties are not labelled.
+ties.csv            query turns where the best strategies are equal (e.g. all wrong) - kept, not trained on.
+train_session.csv   one row per (session, seed): label = the comparison engine's winner, features
+                    from the session's first scored turn.
+Each row carries group_id (conversation) and split, and the source experiment ids.
 """
 from __future__ import annotations
 
-import csv
 import json
-import re
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-TIME_WORDS = {"yesterday", "earlier", "before", "previously", "last time", "ago", "since"}
-TOOL_WORDS = {"api", "call", "tool", "search", "query", "execute", "run"}
-PLANNING_WORDS = {"plan", "step", "sequence", "then", "next", "schedule", "order"}
+from labeling.common import (FEATURE_NAMES, PLACEHOLDER_FEATURES, assign_splits, extract_features,
+                             iter_runs, write_csv)
 
 
-def extract_features_turn1(task_type: str, turn1_observation: str) -> list[float]:
-    tokens = turn1_observation.split()
-    query_length_norm = min(len(tokens) / 200.0, 1.0)  # normalize against a 200-token cap
-    lower = turn1_observation.lower()
-
-    return [
-        1.0 if task_type == "factual_recall" else 0.0,
-        1.0 if task_type == "planning" else 0.0,
-        1.0 if task_type == "tool_use" else 0.0,
-        query_length_norm,
-        0.0,  # turn_number: turn 1 -> relative position 0
-        1.0 if any(w in lower for w in TIME_WORDS) else 0.0,
-        1.0 if any(w in lower for w in TOOL_WORDS) else 0.0,
-        1.0 if any(w in lower for w in PLANNING_WORDS) else 0.0,
-        0.0,  # recency_bias: no prior retrieval at turn 1
-        0.0,  # retrieval_confidence: no prior retrieval at turn 1
-        0.0,  # topic_drift: no previous turn to compare against
-        0.0,  # proxy_reward: no previous interaction yet
-    ]
-
-
-FEATURE_NAMES = [
-    "task_type_factual",
-    "task_type_planning",
-    "task_type_tool_use",
-    "query_length_norm",
-    "turn_number_norm",
-    "time_reference",
-    "tool_keyword",
-    "planning_keyword",
-    "recency_bias",
-    "retrieval_confidence",
-    "topic_drift",
-    "proxy_reward",
-]
-
-
-def generate_read_mlp_dataset(experiments_root: Path, output_dir: Path) -> Path:
-    """Scans experiments/processed/**/*_comparison.json + the matching raw
-    conversation.json (any strategy — turn 1 observation is identical across
-    strategies) to build read_mlp/train.csv without any model calls.
-    """
+def generate_read_mlp_dataset(experiments_root: Path, output_dir: Path, split_seed: int = 1337) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    rows: list[dict[str, Any]] = []
+    groups: dict[tuple, dict[str, dict]] = defaultdict(dict)   # (session, seed) -> strategy -> run
+    for run in iter_runs(experiments_root):
+        groups[(run["session_id"], run["seed"])][run["strategy"]] = run
 
-    comparison_files = list((experiments_root / "processed").rglob("*__comparison.json"))
-    for comp_path in comparison_files:
-        with open(comp_path) as f:
-            comparison = json.load(f)
+    splits = assign_splits([r["group_id"] for g in groups.values() for r in g.values()], split_seed)
+    rows, ties, session_rows = [], [], []
 
-        session_seed_id = comp_path.stem.replace("__comparison", "")
-        session_id, seed_part = session_seed_id.rsplit("__seed", 1)
-        benchmark = comp_path.parent.name
-
-        # any strategy's raw run works for turn-1 features; try rag first
-        raw_conv = None
-        used_strategy = None
-        for strategy in ("rag", "episodic", "mem1"):
-            conv_path = experiments_root / "raw" / benchmark / session_id / strategy / f"seed{seed_part}" / "conversation.json"
-            if conv_path.exists():
-                with open(conv_path) as f:
-                    raw_conv = json.load(f)
-                used_strategy = strategy
-                break
-        if not raw_conv:
+    for (session_id, seed), runs in sorted(groups.items()):
+        if len(runs) < 2:
             continue
+        ref = next(iter(runs.values()))
+        conv = ref["conversation"]
+        total = len(conv)
+        evals = {s: {e["turn_id"]: e for e in r["evaluation"]["turn_evals"]} for s, r in runs.items()}
+        scored = [c for c in conv if c["turn_id"] in evals[next(iter(evals))]]
+        prev_text = None
+        first_features = None
+        for pos, c in enumerate(conv):
+            if c["turn_id"] not in evals[next(iter(evals))]:
+                continue
+            feats = extract_features(c["task_type"], c["observation"], pos, total, prev_text)
+            prev_text = c["observation"]
+            if first_features is None:
+                first_features = feats
+            per = {s: evals[s].get(c["turn_id"]) for s in runs}
+            if any(v is None for v in per.values()):
+                continue
+            key = {s: (float(v["task_success"]), float(v["answer_accuracy"])) for s, v in per.items()}
+            best = max(key.values())
+            winners = [s for s in key if key[s] == best]
+            row = {"example_id": f"read_{session_id}__seed{seed}__{c['turn_id']}", "session_id": session_id,
+                   "benchmark": ref["benchmark"], "group_id": ref["group_id"], "split": splits[ref["group_id"]],
+                   "turn_id": c["turn_id"], "category": c.get("category"), "task_type": c["task_type"],
+                   **dict(zip(FEATURE_NAMES, feats)),
+                   **{f"success_{s}": int(key[s][0]) for s in key}, **{f"score_{s}": round(key[s][1], 4) for s in key},
+                   "label": winners[0] if len(winners) == 1 else "tie",
+                   "source_experiment_ids": ";".join(r["config"]["experiment_id"] for r in runs.values())}
+            (rows if len(winners) == 1 else ties).append(row)
 
-        turn1 = raw_conv[0]
-        task_type = turn1.get("task_type", "unknown")
-        features = extract_features_turn1(task_type, turn1["observation"])
+        comp_path = experiments_root / "processed" / ref["benchmark"] / f"{session_id}__seed{seed}__comparison.json"
+        if comp_path.exists() and first_features is not None:
+            comp = json.load(open(comp_path))
+            session_rows.append({"example_id": f"read_{session_id}__seed{seed}", "session_id": session_id,
+                                 "group_id": ref["group_id"], "split": splits[ref["group_id"]],
+                                 **dict(zip(FEATURE_NAMES, first_features)), "label": comp["winner"],
+                                 "source_experiment_ids": ";".join(r["config"]["experiment_id"] for r in runs.values())})
 
-        rows.append(
-            {
-                "example_id": f"read_{session_seed_id}",
-                "session_id": session_id,
-                "benchmark": benchmark,
-                "task_type": task_type,
-                **dict(zip(FEATURE_NAMES, features)),
-                "label": comparison["winner"],
-                "source_experiment_ids": ";".join(
-                    comparison[s]["experiment_id"] for s in ("rag", "episodic", "mem1") if s in comparison
-                ),
-                "_feature_source_strategy": used_strategy,
-            }
-        )
-
-    out_path = output_dir / "train.csv"
-    if rows:
-        with open(out_path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-            writer.writeheader()
-            writer.writerows(rows)
-
-    metadata = {
-        "num_examples": len(rows),
-        "feature_names": FEATURE_NAMES,
-        "labels": sorted({r["label"] for r in rows}) if rows else [],
-        "label_rule": "task_success_then_accuracy (from comparison engine)",
-        "generated_without_model_calls": True,
-    }
+    write_csv(output_dir / "train.csv", rows)
+    write_csv(output_dir / "ties.csv", ties)
+    write_csv(output_dir / "train_session.csv", session_rows)
+    label_counts: dict[str, int] = defaultdict(int)
+    for r in rows:
+        label_counts[r["label"]] += 1
     with open(output_dir / "metadata.json", "w") as f:
-        json.dump(metadata, f, indent=2)
-
-    return out_path
+        json.dump({"num_query_examples": len(rows), "num_ties": len(ties), "num_session_examples": len(session_rows),
+                   "label_counts": dict(label_counts), "feature_names": FEATURE_NAMES,
+                   "placeholder_features_to_backfill": PLACEHOLDER_FEATURES,
+                   "label_rule": "best (task_success, score); ties excluded from train.csv",
+                   "split_unit": "group_id (conversation)", "generated_without_model_calls": True}, f, indent=2)
+    return output_dir / "train.csv"

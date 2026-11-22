@@ -1,0 +1,110 @@
+#!/usr/bin/env python
+"""Run the AdaMem conversational-memory benchmark through the shared Phase 1 loop."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from agents.episodic.agent import EpisodicAgent
+from agents.mem1.agent import MEM1Agent
+from agents.rag.agent import RAGAgent, build_embedder
+from benchmarks.adamem import load_adamem, write_manifest
+from db.index import build_index
+from labeling.importance_labels import generate_importance_dataset
+from labeling.read_mlp_labels import generate_read_mlp_dataset
+from labeling.write_mlp_labels import generate_write_mlp_dataset
+from llm.qwen_wrapper import build_backend
+from runner.experiment_runner import run_phase1
+from scripts.analyze_adamem import write_analysis
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/phase1_adamem_dev.yaml")
+    parser.add_argument("--mock", action="store_true", help="use mock LLM and hash embeddings")
+    parser.add_argument("--subset", choices=("main", "pilot"), help="override configured subset")
+    parser.add_argument("--session-ids", nargs="+", help="source session IDs, e.g. S001 S002")
+    parser.add_argument("--output-root", help="override experiment root; useful for isolated reruns")
+    args = parser.parse_args()
+
+    config = yaml.safe_load((ROOT / args.config).read_text(encoding="utf-8"))
+    if args.mock:
+        config["model"]["generation_backend"] = "mock"
+        config["embedding"]["model"] = "hash"
+        config["paths"] = {k: v.replace(".sqlite", "_mock.sqlite") if k == "db_path" else v + "_mock"
+                           for k, v in config["paths"].items()}
+    if args.output_root:
+        output_root = (ROOT / args.output_root).resolve()
+        suffix = output_root.name.removeprefix("experiments_")
+        config["paths"]["experiments_root"] = str(output_root)
+        config["paths"]["datasets_root"] = str(ROOT / f"datasets_{suffix}")
+        config["paths"]["db_path"] = str(output_root / "experiments.sqlite")
+    benchmark = config["benchmark"]
+    subset = args.subset or benchmark["subset"]
+    benchmark["subset"] = subset
+    data_dir = ROOT / benchmark["data_dir"]
+    sessions = load_adamem(data_dir, subset, args.session_ids or benchmark.get("session_ids"))
+    benchmark["session_ids"] = sorted({s.metadata["source_session_id"] for s in sessions})
+    experiments_root = ROOT / config["paths"]["experiments_root"]
+    datasets_root = ROOT / config["paths"]["datasets_root"]
+    config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
+    conflicts = []
+    manifest_path = experiments_root / "adamem_task_manifest.json"
+    if manifest_path.exists():
+        conflicts.append(str(manifest_path))
+    if (ROOT / config["paths"]["db_path"]).exists():
+        conflicts.append(str(ROOT / config["paths"]["db_path"]))
+    if datasets_root.exists():
+        conflicts.append(str(datasets_root))
+    for session in sessions:
+        for strategy in config["strategies"]:
+            for seed in config["pilot"]["seeds"]:
+                target = experiments_root / "raw" / "adamem" / session.session_id / strategy / f"seed{seed}"
+                if target.exists():
+                    conflicts.append(str(target))
+    if conflicts:
+        parser.error("output paths already contain results; choose a new --output-root: " + ", ".join(conflicts[:5]))
+    write_manifest(sessions, data_dir, manifest_path, subset)
+
+    llm = build_backend(config)
+    embedder = build_embedder(config["embedding"])
+    model = config["model"]
+    temperature, answer_tokens = model.get("temperature", 0.0), model.get("max_new_tokens", 64)
+
+    def agent_builder(strategy: str):
+        if strategy == "rag":
+            return RAGAgent(llm, embedder, config["rag"]["top_k"], answer_tokens, temperature)
+        if strategy == "episodic":
+            e = config["episodic"]
+            return EpisodicAgent(llm, embedder, e["reflection_interval_turns"], e["retrieval_weights"],
+                                 e["top_k"], answer_tokens, temperature, e.get("reflection_max_new_tokens", 120))
+        if strategy == "mem1":
+            m = config["mem1"]
+            return MEM1Agent(llm, m["is_state_max_tokens"], m.get("max_new_tokens", 320), temperature)
+        raise ValueError(f"Unknown strategy: {strategy}")
+
+    comparisons = run_phase1(
+        sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
+        experiments_root, config, config_hash, config["tool_mode"]["strict"])
+    winners = {name: sum(c["winner"] == name for c in comparisons) for name in config["strategies"]}
+    print(f"[adamem] subset={subset} source_sessions={len({s.metadata['source_session_id'] for s in sessions})} "
+          f"tasks={len(sessions)} config_hash={config_hash} backend={model['generation_backend']}")
+    print(f"[adamem] per-task comparison winners: {winners}; ties={sum(c['winner'] == 'tie' for c in comparisons)}")
+
+    build_index(experiments_root, ROOT / config["paths"]["db_path"])
+    generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp")
+    generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp")
+    generate_importance_dataset(experiments_root, datasets_root / "importance_scorer")
+    write_analysis(experiments_root)
+
+
+if __name__ == "__main__":
+    main()

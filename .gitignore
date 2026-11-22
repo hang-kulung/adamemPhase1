@@ -53,6 +53,9 @@ db/*.log
 # --- Generated Datasets (Uncomment if you want to exclude generated training CSVs) ---
 datasets_dev/
 datasets/
+datasets_*/
+
+benchmarks/*/data
 
 # --- Model Checkpoints & Pretrained Weights ---
 checkpoints/

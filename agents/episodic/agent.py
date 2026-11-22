@@ -1,19 +1,16 @@
-"""
-Episodic Memory with Reflection agent (SQLite-backed episode stream +
-periodic reflection synthesis). Retrieval scores each entry on
-recency + relevance + importance (weights from config).
-"""
+"""Episodic memory with reflection (SQLite episode stream, recency+relevance+importance
+retrieval, interval-triggered reflection). Ingest turns become episodes; reflections are
+synthesized every N stored turns and are retrievable like any episode."""
 from __future__ import annotations
 
 import sqlite3
 import time
-import uuid
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 
 from agents.base import GenerationRecord, MemoryAgent, RetrievalRecord, WriteRecord
-from agents.rag.agent import SimpleEmbedder
+from agents.prompts import query_prompt
 from llm.qwen_wrapper import LLMBackend
 from schema.task_session import Turn
 
@@ -21,171 +18,145 @@ from schema.task_session import Turn
 class EpisodicAgent(MemoryAgent):
     strategy_name = "episodic"
 
-    def __init__(
-        self,
-        llm: LLMBackend,
-        embedder,
-        reflection_interval_turns: int = 5,
-        retrieval_weights: dict[str, float] | None = None,
-        top_k: int = 5,
-        max_new_tokens: int = 512,
-        temperature: float = 0.0,
-    ):
+    def __init__(self, llm: LLMBackend, embedder, reflection_interval_turns: int = 5,
+                 retrieval_weights: Optional[dict] = None, top_k: int = 5,
+                 max_new_tokens: int = 512, temperature: float = 0.0,
+                 reflection_max_new_tokens: int = 200):
         self.llm = llm
+        self.embedder = embedder
         self.reflection_interval_turns = reflection_interval_turns
         self.retrieval_weights = retrieval_weights or {"recency": 0.34, "relevance": 0.33, "importance": 0.33}
         self.top_k = top_k
-        self.embedder = embedder
         self.max_new_tokens = max_new_tokens
         self.temperature = temperature
-        self._conn: sqlite3.Connection
-        self._turn_counter: int = 0
+        self.reflection_max_new_tokens = reflection_max_new_tokens
         self.reset()
 
     def reset(self) -> None:
         self._conn = sqlite3.connect(":memory:")
         self._conn.execute(
-            """
-            CREATE TABLE episodes (
-                episode_id TEXT PRIMARY KEY,
-                turn_index INTEGER,
-                content TEXT,
-                importance REAL,
-                embedding BLOB,
-                is_reflection INTEGER,
-                source_episode_ids TEXT
-            )
-            """
-        )
+            """CREATE TABLE episodes (episode_id TEXT PRIMARY KEY, turn_index INTEGER, content TEXT,
+               importance REAL, embedding BLOB, is_reflection INTEGER, source_episode_ids TEXT,
+               source_turn_id TEXT)""")
         self._turn_counter = 0
 
-    def _embed_to_blob(self, vec: np.ndarray) -> bytes:
-        return vec.astype(np.float32).tobytes()
-
-    def _blob_to_embed(self, blob: bytes) -> np.ndarray:
-        return np.frombuffer(blob, dtype=np.float32)
+    def _turns_of(self, episode_ids: list[str]) -> list[str]:
+        if not episode_ids:
+            return []
+        q = ",".join("?" * len(episode_ids))
+        rows = self._conn.execute(
+            f"SELECT episode_id, source_turn_id FROM episodes WHERE episode_id IN ({q})", episode_ids).fetchall()
+        by_id = dict(rows)
+        return [by_id[e] for e in episode_ids if by_id.get(e)]   # keep the input (chronological) order
 
     def retrieve(self, turn: Turn) -> tuple[str, RetrievalRecord]:
         t0 = time.perf_counter()
-        query = turn.observation
-        qvec = self.embedder.encode(query)
-
+        qvec = self.embedder.encode(turn.observation)
         rows = self._conn.execute(
-            "SELECT episode_id, turn_index, content, importance, embedding, is_reflection FROM episodes"
-        ).fetchall()
+            "SELECT episode_id, turn_index, content, importance, embedding, is_reflection, "
+            "source_episode_ids, source_turn_id FROM episodes").fetchall()
+        max_idx = max((r[1] for r in rows), default=0)
+        w = self.retrieval_weights
+        candidates = []
+        for eid, tidx, content, imp, blob, is_ref, src_eps, src_turn in rows:
+            rel = float(np.dot(qvec, np.frombuffer(blob, dtype=np.float32)))
+            rec = 1.0 - (max_idx - tidx) / (max_idx + 1)
+            sources = self._turns_of(src_eps.split(",")) if is_ref else [src_turn]
+            candidates.append((eid, content, rec, rel, imp / 10.0, bool(is_ref), sources))
+
+        def minmax(values: list[float]) -> list[float]:
+            lo, hi = min(values), max(values)
+            if hi == lo:
+                return [0.0] * len(values)
+            return [(value - lo) / (hi - lo) for value in values]
+
+        if candidates:
+            rec_norm = minmax([c[2] for c in candidates])
+            rel_norm = minmax([c[3] for c in candidates])
+            imp_norm = minmax([c[4] for c in candidates])
+        else:
+            rec_norm = rel_norm = imp_norm = []
 
         scored = []
-        max_turn_index = max((r[1] for r in rows), default=0)
-        w = self.retrieval_weights
-        for episode_id, turn_index, content, importance, emb_blob, is_reflection in rows:
-            emb = self._blob_to_embed(emb_blob)
-            relevance = float(np.dot(qvec, emb))
-            recency = 1.0 - (max_turn_index - turn_index) / (max_turn_index + 1)
-            score = w["recency"] * recency + w["relevance"] * relevance + w["importance"] * (importance / 10.0)
-            scored.append((episode_id, content, score, recency, relevance, importance, bool(is_reflection)))
-
-        scored.sort(key=lambda x: -x[2])
-        top = scored[: self.top_k]
-
-        retrieved_items = [
-            {
-                "memory_id": eid,
-                "content": content,
-                "score": score,
-                "rank": rank + 1,
-                "recency_score": recency,
-                "relevance_score": relevance,
-                "importance_score": importance,
-                "is_reflection": is_reflection,
-            }
-            for rank, (eid, content, score, recency, relevance, importance, is_reflection) in enumerate(top)
-        ]
-        latency_ms = (time.perf_counter() - t0) * 1000
-        context = "\n".join(item["content"] for item in retrieved_items)
-        record = RetrievalRecord(
-            turn_id=turn.turn_id,
-            query=query,
-            retrieved_items=retrieved_items,
-            retrieval_latency_ms=latency_ms,
-            strategy_specific={"weights": self.retrieval_weights},
-        )
-        return context, record
+        for candidate, rn, ln, inn in zip(candidates, rec_norm, rel_norm, imp_norm):
+            eid, content, rec, rel, imp, is_ref, sources = candidate
+            score = w["recency"] * rn + w["relevance"] * ln + w["importance"] * inn
+            scored.append((score, eid, content, rec, rel, imp * 10.0, rn, ln, inn, is_ref, sources))
+        scored.sort(key=lambda x: -x[0])
+        items = [{"memory_id": eid, "content": content, "score": s, "rank": r + 1,
+                  "recency_score": rec, "relevance_score": rel, "importance_score": imp,
+                  "normalized_recency_score": rn, "normalized_relevance_score": ln,
+                  "normalized_importance_score": inn,
+                  "is_reflection": is_ref, "source_turn_ids": sources}
+                 for r, (s, eid, content, rec, rel, imp, rn, ln, inn, is_ref, sources)
+                 in enumerate(scored[: self.top_k])]
+        record = RetrievalRecord(turn.turn_id, turn.observation, items,
+                                 (time.perf_counter() - t0) * 1000, {"weights": self.retrieval_weights})
+        return "\n".join(i["content"] for i in items), record
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
-        prompt = f"Episodic memory:\n{retrieved_context}\n\nObservation:\n{turn.observation}\n\nResponse:"
-        gen = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
-        return GenerationRecord(
-            turn_id=turn.turn_id,
-            prompt=prompt,
-            response=gen.response,
-            generation_latency_ms=gen.generation_latency_ms,
-        )
+        if turn.role == "query":
+            prompt = query_prompt("Episodic memory", retrieved_context, turn.observation)
+        else:
+            prompt = f"Episodic memory:\n{retrieved_context}\n\nObservation:\n{turn.observation}\n\nResponse:"
+        g = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
+        return GenerationRecord(turn.turn_id, prompt, g.response, g.generation_latency_ms)
 
-    def _write_episode(self, content: str, importance: float, is_reflection: bool, source_ids: list[str]) -> str:
-        episode_id = f"epi_{uuid.uuid4().hex[:8]}"
-        vec = self.embedder.encode(content)
+    def _insert(self, episode_id, content, importance, is_reflection, source_ids, source_turn_id) -> None:
         self._conn.execute(
-            "INSERT INTO episodes VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                episode_id,
-                self._turn_counter,
-                content,
-                importance,
-                self._embed_to_blob(vec),
-                int(is_reflection),
-                ",".join(source_ids),
-            ),
-        )
+            "INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?)",
+            (episode_id, self._turn_counter, content, importance,
+             self.embedder.encode(content).astype(np.float32).tobytes(), int(is_reflection),
+             ",".join(source_ids), source_turn_id))
         self._conn.commit()
-        return episode_id
+
+    def _store_turn(self, turn: Turn, content: str) -> tuple[list[WriteRecord], Optional[GenerationRecord]]:
+        t0 = time.perf_counter()
+        episode_id = f"epi_{turn.turn_id}"
+        # Phase 1: constant placeholder importance (no Importance Scorer exists yet)
+        self._insert(episode_id, content, 5.0, False, [], turn.turn_id)
+        self._turn_counter += 1
+        writes = [WriteRecord(turn.turn_id, episode_id, content, "episodic",
+                              (time.perf_counter() - t0) * 1000, {"source_turn_id": turn.turn_id})]
+        gen = None
+        if self._turn_counter % self.reflection_interval_turns == 0:
+            w, gen = self._reflect(turn)
+            writes.append(w)
+        return writes, gen
+
+    def observe(self, turn: Turn) -> tuple[list[WriteRecord], Optional[GenerationRecord]]:
+        return self._store_turn(turn, turn.observation)
 
     def write(self, turn: Turn, generation: GenerationRecord) -> list[WriteRecord]:
-        t0 = time.perf_counter()
-        content = f"{turn.observation}\n{generation.response}"
-        # Phase 1: unconditional write, fixed placeholder importance (no
-        # Importance Scorer yet — that's Phase 2).
-        episode_id = self._write_episode(content, importance=5.0, is_reflection=False, source_ids=[])
-        self._turn_counter += 1
+        return self._store_turn(turn, f"{turn.observation}\n{generation.response}")[0]
 
-        writes = [
-            WriteRecord(
-                turn_id=turn.turn_id,
-                memory_id=episode_id,
-                content=content,
-                destination="episodic",
-                write_time_ms=(time.perf_counter() - t0) * 1000,
-            )
-        ]
-
-        if self._turn_counter % self.reflection_interval_turns == 0:
-            writes.append(self._synthesize_reflection(turn))
-
-        return writes
-
-    def _synthesize_reflection(self, turn: Turn) -> WriteRecord:
+    def _reflect(self, turn: Turn) -> tuple[WriteRecord, GenerationRecord]:
         t0 = time.perf_counter()
         rows = self._conn.execute(
-            "SELECT episode_id, content FROM episodes WHERE is_reflection = 0 "
-            "ORDER BY turn_index DESC LIMIT ?",
-            (self.reflection_interval_turns,),
-        ).fetchall()
+            "SELECT episode_id, content FROM episodes WHERE is_reflection=0 "
+            "ORDER BY turn_index DESC LIMIT ?", (self.reflection_interval_turns,)).fetchall()
+        rows = rows[::-1]
         source_ids = [r[0] for r in rows]
-        raw_texts = "\n".join(r[1] for r in rows)
-        reflection_prompt = f"Summarize the key facts/decisions from:\n{raw_texts}\n\nReflection:"
-        gen = self.llm.generate(reflection_prompt, max_new_tokens=200, temperature=self.temperature)
-        reflection_id = self._write_episode(
-            gen.response, importance=6.0, is_reflection=True, source_ids=source_ids
-        )
-        return WriteRecord(
-            turn_id=turn.turn_id,
-            memory_id=reflection_id,
-            content=gen.response,
-            destination="episodic",
-            write_time_ms=(time.perf_counter() - t0) * 1000,
-            strategy_specific={"reflection_id": reflection_id, "source_episode_ids": source_ids},
-        )
+        prompt = ("Summarize the key facts (who, what, when) from these messages in 2-3 sentences:\n"
+                  + "\n".join(r[1] for r in rows) + "\n\nSummary:")
+        g = self.llm.generate(prompt, self.reflection_max_new_tokens, self.temperature)
+        reflection_id = f"refl_{turn.turn_id}"
+        self._insert(reflection_id, g.response, 6.0, True, source_ids, None)
+        src_turns = self._turns_of(source_ids)
+        write = WriteRecord(turn.turn_id, reflection_id, g.response, "episodic",
+                            (time.perf_counter() - t0) * 1000,
+                            {"is_reflection": True, "reflection_id": reflection_id,
+                             "source_episode_ids": source_ids, "source_turn_ids": src_turns})
+        return write, GenerationRecord(turn.turn_id, prompt, g.response, g.generation_latency_ms)
 
     def get_state_snapshot(self) -> dict[str, Any]:
-        count = self._conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
-        reflections = self._conn.execute("SELECT COUNT(*) FROM episodes WHERE is_reflection=1").fetchone()[0]
-        return {"num_episodes": count, "num_reflections": reflections}
+        n = self._conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
+        r = self._conn.execute("SELECT COUNT(*) FROM episodes WHERE is_reflection=1").fetchone()[0]
+        return {"num_episodes": n, "num_reflections": r}
+
+    def export_state(self, out_dir) -> None:
+        from pathlib import Path
+        out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
+        disk = sqlite3.connect(out / "episodes.sqlite")
+        self._conn.backup(disk)
+        disk.close()
