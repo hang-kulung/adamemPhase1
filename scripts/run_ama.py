@@ -3,6 +3,9 @@
 
     python scripts/run_ama.py --mock
     python scripts/run_ama.py --config configs/phase1_ama_dev.yaml --num-episodes 1
+
+Each run writes everything to its own folder outputs/ama__<variant>[__mock]__<timestamp>/
+(see runner/output_layout.py).
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agents.episodic.agent import EpisodicAgent
+from runner.output_layout import assign_output_paths, write_run_info
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
 from benchmarks.ama_bench import load_ama, write_ama_manifest
@@ -48,6 +52,7 @@ def main() -> None:
                         help="mock LLM + hash embedder (tokenizer only; no model weights)")
     parser.add_argument("--num-episodes", type=int, default=None,
                         help="override benchmark.num_episodes")
+    parser.add_argument("--output-dir", help="explicit run folder instead of a new outputs/<name>__<timestamp>")
     args = parser.parse_args()
 
     config_path = _resolve_path(args.config)
@@ -55,10 +60,6 @@ def main() -> None:
     if args.mock:
         config["model"]["generation_backend"] = "mock"
         config["embedding"]["model"] = "hash"
-        config["paths"] = {
-            key: value.replace(".sqlite", "_mock.sqlite") if key == "db_path" else value + "_mock"
-            for key, value in config["paths"].items()
-        }
         # A mock run never enables either local or remote judges.
         config.setdefault("evaluation", {})["judge"] = {"enabled": False, "kind": "none", "config": None}
     if args.num_episodes is not None:
@@ -80,12 +81,14 @@ def main() -> None:
     if not sessions:
         raise SystemExit("No AMA sessions selected; check domains, token cap, and session_ids")
 
+    config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
+    run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     experiments_root = _resolve_path(config["paths"]["experiments_root"])
     datasets_root = _resolve_path(config["paths"]["datasets_root"])
     db_path = _resolve_path(config["paths"]["db_path"])
-    _refuse_overwrite([experiments_root, datasets_root, db_path])
-
-    config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
+    _refuse_overwrite([experiments_root / "raw", datasets_root, db_path])
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="started")
+    print(f"[ama_bench] run folder: {run_dir}")
     manifest_path = experiments_root / "ama_episode_manifest.json"
     write_ama_manifest(sessions, manifest_path, benchmark)
     model_cfg = config["model"]
@@ -144,6 +147,10 @@ def main() -> None:
     print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
     print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
     print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock,
+                   status="failed" if failures else "completed",
+                   extra={"failed_strategy_runs": len(failures)})
+    print(f"\n[ama_bench] outputs: {run_dir}")
     if failures:
         raise SystemExit(f"{len(failures)} strategy runs failed; see run status.json files")
 

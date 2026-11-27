@@ -82,6 +82,4 @@ model:
   hidden_state_layer: -1
 
 paths:
-  experiments_root: "experiments_dev"
-  datasets_root: "datasets_dev"
-  db_path: "db/experiments_dev.sqlite"
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/

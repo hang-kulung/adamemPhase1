@@ -184,7 +184,7 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("root", nargs="?", default="experiments_adamem_dev")
+    parser.add_argument("root", help="run folder, e.g. outputs/<benchmark>__<variant>__<timestamp>")
     args = parser.parse_args()
     root = Path(args.root)
     rows = collect(root)

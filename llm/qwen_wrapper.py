@@ -183,6 +183,10 @@ def build_backend(config):
     m = config["model"]
     if m.get("generation_backend") == "mock":
         return MockBackend()
+    if m.get("generation_backend") == "remote":
+        # Same QwenBackend, hosted by remote/qwen_server.py; endpoint comes from .env.
+        from llm.remote_backend import RemoteQwenBackend, model_spec_from_config
+        return RemoteQwenBackend(model_spec_from_config(m))
     return QwenBackend(
         model_name=m["hf_name"],
         device=m.get("device", "cpu"),

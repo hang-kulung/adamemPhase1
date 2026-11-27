@@ -44,6 +44,9 @@ class BGEEmbedder:
 def build_embedder(embedding_cfg):
     if embedding_cfg.get("model") == "hash":
         return SimpleEmbedder(dim=embedding_cfg.get("dim", 384))
+    if embedding_cfg.get("backend") == "remote":
+        from llm.remote_backend import RemoteEmbedder
+        return RemoteEmbedder(embedding_cfg["model"])
     return BGEEmbedder(embedding_cfg["model"])
 
 

@@ -50,9 +50,7 @@ pilot:
 logging:
   export_memory_state: true
 paths:
-  experiments_root: experiments_adamem_mem1_7b
-  datasets_root: datasets_adamem_mem1_7b
-  db_path: db/experiments_adamem_mem1_7b.sqlite
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
 versions:
   prompt_version: adamem_query_v1
   evaluation_version: adamem_hybrid_v1

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Analyze saved AMA-Bench runs without model calls.
 
-    python scripts/analyze_ama.py experiments_ama_dev_mock --datasets datasets_ama_dev_mock
+    python scripts/analyze_ama.py outputs/<run>
 
 Writes strategy/type/domain/evidence/failure/paired summaries plus JSON and CSV.
 """
@@ -288,11 +288,13 @@ def write_outputs(root: Path, rows: list[dict[str, Any]], summary: dict[str, Any
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("root", nargs="?", default="experiments_ama_dev")
+    parser.add_argument("root", help="run folder, e.g. outputs/<benchmark>__<variant>__<timestamp>")
     parser.add_argument("--datasets", type=Path, default=None,
                         help="label dataset root to inspect for constant columns")
     args = parser.parse_args()
     root = Path(args.root)
+    if args.datasets is None and (root / "datasets").is_dir():
+        args.datasets = root / "datasets"
     rows = collect(root)
     if not rows:
         sys.exit("no evaluated AMA-Bench runs found")

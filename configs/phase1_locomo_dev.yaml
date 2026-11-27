@@ -63,9 +63,7 @@ logging:
   export_memory_state: true
 
 paths:
-  experiments_root: "experiments_locomo_dev"
-  datasets_root: "datasets_locomo_dev"
-  db_path: "db/experiments_locomo_dev.sqlite"
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
 
 versions:
   prompt_version: "prompt_v2_locomo"

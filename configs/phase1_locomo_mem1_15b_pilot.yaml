@@ -74,9 +74,7 @@ logging:
   export_memory_state: true
 
 paths:
-  experiments_root: experiments_locomo_mem1_15b_pilot
-  datasets_root: datasets_locomo_mem1_15b_pilot
-  db_path: db/experiments_locomo_mem1_15b_pilot.sqlite
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
 
 versions:
   prompt_version: mem1_contract_v1_1_15b_pilot

@@ -37,6 +37,7 @@ from labeling.write_mlp_labels import generate_write_mlp_dataset
 from llm.qwen_wrapper import build_backend
 from agents.rag.agent import build_embedder
 from runner.experiment_runner import run_phase1
+from runner.output_layout import assign_output_paths
 
 
 def main() -> None:
@@ -52,7 +53,10 @@ def main() -> None:
     if args.mock:
         config["model"]["generation_backend"] = "mock"
 
+    config.setdefault("benchmark", {}).setdefault("name", "pilot_synthetic")
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
+    run_dir = assign_output_paths(config, args.config, mock=args.mock)
+    print(f"[pilot] run folder: {run_dir}")
 
     # Force mock backend for this dry-run (real pilot run: drop this override
     # and ensure a GPU-equipped machine + `pip install transformers bitsandbytes`).
@@ -79,8 +83,8 @@ def main() -> None:
     sessions = build_pilot_sessions()
     print(f"[pilot] Loaded {len(sessions)} synthetic pilot sessions")
 
-    experiments_root = root / config["paths"]["experiments_root"]
-    datasets_root = root / config["paths"]["datasets_root"]
+    experiments_root = Path(config["paths"]["experiments_root"])
+    datasets_root = Path(config["paths"]["datasets_root"])
     comparisons = run_phase1(
         sessions=sessions,
         seeds=config["pilot"]["seeds"],
@@ -96,12 +100,12 @@ def main() -> None:
     print(f"\n[pilot] Ran {len(comparisons)} session/seed comparisons:")
     for c in comparisons:
         print(f"  {c['session_id']}: winner={c['winner']} "
-              f"(rag_success={c['rag']['task_success']}, "
-              f"episodic_success={c['episodic']['task_success']}, "
-              f"mem1_success={c['mem1']['task_success']})")
+              f"(rag_success={c['rag']['task_success_rate']}, "
+              f"episodic_success={c['episodic']['task_success_rate']}, "
+              f"mem1_success={c['mem1']['task_success_rate']})")
 
     print("\n[pilot] Building SQLite experiment index...")
-    build_index(experiments_root, root / config["paths"]["db_path"])
+    build_index(experiments_root, Path(config["paths"]["db_path"]))
 
     print("\n[pilot] Generating labeled datasets from raw artifacts (Stage C dry run — NO model calls) ...")
     read_path = generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp")

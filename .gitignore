@@ -107,3 +107,9 @@ htmlcov/
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# Executed Colab processor notebooks (contain run outputs)
+remote/runs/
+
+# All run outputs: outputs/<benchmark>__<variant>[__mock]__<timestamp>/
+outputs/

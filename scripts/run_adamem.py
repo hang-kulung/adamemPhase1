@@ -1,5 +1,9 @@
 #!/usr/bin/env python
-"""Run the AdaMem conversational-memory benchmark through the shared Phase 1 loop."""
+"""Run the AdaMem conversational-memory benchmark through the shared Phase 1 loop.
+
+Each run writes everything to its own folder outputs/adamem__<variant>[__mock]__<timestamp>/
+(see runner/output_layout.py).
+"""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agents.episodic.agent import EpisodicAgent
+from runner.output_layout import assign_output_paths, write_run_info
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
 from benchmarks.adamem import load_adamem, write_manifest
@@ -33,21 +38,13 @@ def main() -> None:
     parser.add_argument("--mock", action="store_true", help="use mock LLM and hash embeddings")
     parser.add_argument("--subset", choices=("main", "pilot"), help="override configured subset")
     parser.add_argument("--session-ids", nargs="+", help="source session IDs, e.g. S001 S002")
-    parser.add_argument("--output-root", help="override experiment root; useful for isolated reruns")
+    parser.add_argument("--output-dir", help="explicit run folder instead of a new outputs/<name>__<timestamp>")
     args = parser.parse_args()
 
     config = yaml.safe_load((ROOT / args.config).read_text(encoding="utf-8"))
     if args.mock:
         config["model"]["generation_backend"] = "mock"
         config["embedding"]["model"] = "hash"
-        config["paths"] = {k: v.replace(".sqlite", "_mock.sqlite") if k == "db_path" else v + "_mock"
-                           for k, v in config["paths"].items()}
-    if args.output_root:
-        output_root = (ROOT / args.output_root).resolve()
-        suffix = output_root.name.removeprefix("experiments_")
-        config["paths"]["experiments_root"] = str(output_root)
-        config["paths"]["datasets_root"] = str(ROOT / f"datasets_{suffix}")
-        config["paths"]["db_path"] = str(output_root / "experiments.sqlite")
     benchmark = config["benchmark"]
     subset = args.subset or benchmark["subset"]
     benchmark["subset"] = subset
@@ -56,9 +53,10 @@ def main() -> None:
     benchmark["session_ids"] = sorted({s.metadata["source_session_id"] for s in sessions})
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
-    experiments_root = ROOT / config["paths"]["experiments_root"]
-    datasets_root = ROOT / config["paths"]["datasets_root"]
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
+    run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
+    experiments_root = Path(config["paths"]["experiments_root"])
+    datasets_root = Path(config["paths"]["datasets_root"])
     conflicts = []
     manifest_path = experiments_root / "adamem_task_manifest.json"
     if manifest_path.exists():
@@ -74,8 +72,10 @@ def main() -> None:
                 if target.exists():
                     conflicts.append(str(target))
     if conflicts:
-        parser.error("output paths already contain results; choose a new --output-root: " + ", ".join(conflicts[:5]))
+        parser.error("output paths already contain results; choose a new --output-dir: " + ", ".join(conflicts[:5]))
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="started")
     write_manifest(sessions, data_dir, manifest_path, subset)
+    print(f"[adamem] run folder: {run_dir}")
 
     routing = build_model_routing(config, ROOT, model_registry)
     llm = routing.for_role("hidden_states")
@@ -113,6 +113,10 @@ def main() -> None:
     generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp")
     generate_importance_dataset(experiments_root, datasets_root / "importance_scorer")
     write_analysis(experiments_root)
+    failed = sum(c[s]["status"] != "EVALUATED" for c in comparisons for s in config["strategies"])
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock,
+                   status="failed" if failed else "completed", extra={"failed_strategy_runs": failed})
+    print(f"[adamem] outputs: {run_dir}")
 
 
 if __name__ == "__main__":

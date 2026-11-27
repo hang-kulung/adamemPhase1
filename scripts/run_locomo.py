@@ -4,6 +4,9 @@
     python scripts/run_locomo.py --mock                      # plumbing test, no model download
     python scripts/run_locomo.py                             # dev config (Qwen2.5-0.5B on CPU)
     python scripts/run_locomo.py --config configs/<your>.yaml
+
+Each run writes everything to its own folder outputs/locomo__<variant>[__mock]__<timestamp>/
+(see runner/output_layout.py).
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from labeling.write_mlp_labels import generate_write_mlp_dataset
 from llm.model_registry import (attach_model_registry_metadata, build_model_routing,
                                 load_model_registry)
 from runner.experiment_runner import run_phase1
+from runner.output_layout import assign_output_paths, write_run_info
 
 
 def main() -> None:
@@ -39,35 +43,30 @@ def main() -> None:
     ap.add_argument("--num-windows", type=int, default=None, help="override benchmark.num_windows")
     ap.add_argument("--strategy", choices=("rag", "episodic", "mem1"),
                     help="run only this strategy and leave comparison JSON untouched")
-    ap.add_argument("--baseline-root", help="existing experiments root supplying frozen windows and RAG runs")
-    ap.add_argument("--output-root", help="write this run to a separate experiments root")
+    ap.add_argument("--baseline-root", help="existing outputs/<run> folder supplying frozen windows and RAG runs")
+    ap.add_argument("--output-dir", help="explicit run folder instead of a new outputs/<name>__<timestamp>")
     args = ap.parse_args()
 
     config = yaml.safe_load(open(ROOT / args.config))
     baseline_root = (ROOT / args.baseline_root).resolve() if args.baseline_root else None
-    if args.strategy and not args.output_root:
-        ap.error("--strategy requires --output-root so existing raw artifacts are not overwritten")
     if args.baseline_root and not args.strategy:
         ap.error("--baseline-root is only valid with --strategy")
-    if args.strategy and args.output_root:
-        output_root = (ROOT / args.output_root).resolve()
-        if baseline_root and output_root == baseline_root:
-            ap.error("--output-root must differ from --baseline-root")
-        config["paths"]["experiments_root"] = str(output_root)
-        suffix = output_root.name.removeprefix("experiments_")
-        config["paths"]["datasets_root"] = str(ROOT / f"datasets_{suffix}")
-        config["paths"]["db_path"] = str(output_root / "experiments.sqlite")
+    if args.strategy:
         config["strategies"] = [args.strategy]
     if args.mock:
         config["model"]["generation_backend"] = "mock"
         config["embedding"]["model"] = "hash"
-        config["paths"] = {k: v.replace(".sqlite", "_mock.sqlite") if k == "db_path" else v + "_mock"
-                           for k, v in config["paths"].items()}
     if args.num_windows is not None:
         config["benchmark"]["num_windows"] = args.num_windows
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
+    run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
+    if baseline_root and run_dir == baseline_root:
+        ap.error("the run folder must differ from --baseline-root")
+    if (run_dir / "raw").exists():
+        ap.error(f"Refusing to overwrite existing run folder: {run_dir}")
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="started")
 
     b, m = config["benchmark"], config["model"]
     if baseline_root:
@@ -98,6 +97,7 @@ def main() -> None:
             shutil.copytree(src, dst)
     write_manifest(sessions, experiments_root / "locomo_window_manifest.json", b)
     print(f"[locomo] {len(sessions)} windows, config_hash={config_hash}, backend={m['generation_backend']}")
+    print(f"[locomo] run folder: {run_dir}")
     for s in sessions:
         print(f"  {s.session_id}: ingest={s.metadata['num_ingest']} queries={s.metadata['num_queries']} "
               f"{s.metadata['queries_by_category']}")
@@ -140,6 +140,10 @@ def main() -> None:
     print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
     print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
     print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
+    failed = sum(c[s]["status"] != "EVALUATED" for c in comparisons for s in config["strategies"])
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock,
+                   status="failed" if failed else "completed", extra={"failed_strategy_runs": failed})
+    print(f"\n[locomo] outputs: {run_dir}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,13 @@
+# Local harness (mock runs, remote-GPU runs, tests, analysis). No torch needed.
+numpy
+pyyaml
+pytest
+pyarrow            # MemoryAgentBench Parquet
+tiktoken           # MemoryAgentBench chunking (upstream gpt-4o-mini encoding)
+nltk               # MAB sentence split, LoCoMo Porter stemming
+transformers       # AMA token-cap selection uses the Qwen tokenizer only
+huggingface_hub    # scripts/download_data.py
+
+# Only for running models on THIS machine (generation_backend: transformers) instead of
+# the remote Colab server. Install with: pip install -r requirements.txt torch sentence-transformers accelerate
+# optional: torch, sentence-transformers, accelerate, bitsandbytes (4-bit, CUDA), peft (MEM1 adapter), faiss-cpu

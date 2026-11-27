@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Analyze saved MemoryAgentBench FactConsolidation runs without model calls.
 
-    python scripts/analyze_mab.py experiments_mab_dev
+    python scripts/analyze_mab.py outputs/<run>
 
 Writes analysis_mab.json, analysis_mab.txt, and analysis_mab_questions.csv
 under the experiment root. Gold evidence positions are not supplied by this
@@ -213,7 +213,7 @@ def write_analysis(root: Path, rows: list[dict[str, Any]], summary: dict[str, An
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("root", nargs="?", default="experiments_mab_dev")
+    parser.add_argument("root", help="run folder, e.g. outputs/<benchmark>__<variant>__<timestamp>")
     args = parser.parse_args()
     root = Path(args.root)
     rows = collect(root)

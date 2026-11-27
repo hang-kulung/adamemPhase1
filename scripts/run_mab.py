@@ -3,6 +3,10 @@
 
     python scripts/run_mab.py --mock
     python scripts/run_mab.py --config configs/phase1_mab_dev.yaml --num-contexts 1
+    python scripts/run_mab.py --config <same config> --resume --output-dir outputs/<existing run folder>
+
+Each run writes everything to its own folder outputs/mab__<variant>[__mock]__<timestamp>/
+(see runner/output_layout.py).
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agents.episodic.agent import EpisodicAgent
+from runner.output_layout import assign_output_paths, write_run_info
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
 from benchmarks.memoryagentbench import load_mab, write_mab_manifest
@@ -60,19 +65,18 @@ def main() -> None:
     ap.add_argument("--mock", action="store_true", help="mock LLM + hash embedder; no model downloads")
     ap.add_argument("--resume", action="store_true",
                     help="reuse completed strategy runs; restart an interrupted strategy from its first turn")
+    ap.add_argument("--output-dir", help="explicit run folder (required with --resume)")
     ap.add_argument("--num-contexts", type=int, default=None,
                     help="override benchmark.num_contexts; identical SH/MH rows share one context")
     args = ap.parse_args()
+    if args.resume and not args.output_dir:
+        ap.error("--resume needs --output-dir pointing at the run folder to continue")
 
     config_path = _resolve_path(args.config)
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     if args.mock:
         config["model"]["generation_backend"] = "mock"
         config["embedding"]["model"] = "hash"
-        config["paths"] = {
-            key: value.replace(".sqlite", "_mock.sqlite") if key == "db_path" else value + "_mock"
-            for key, value in config["paths"].items()
-        }
     if args.num_contexts is not None:
         config["benchmark"]["num_contexts"] = args.num_contexts
 
@@ -80,6 +84,7 @@ def main() -> None:
     attach_model_registry_metadata(config, model_registry)
 
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
+    run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     benchmark = config["benchmark"]
     sessions = load_mab(
         _resolve_path(benchmark["data_path"]),
@@ -106,8 +111,11 @@ def main() -> None:
         else:
             write_mab_manifest(sessions, manifest_path, benchmark)
     else:
-        _refuse_overwrite([experiments_root, datasets_root, db_path])
+        _refuse_overwrite([experiments_root / "raw", datasets_root, db_path])
         write_mab_manifest(sessions, manifest_path, benchmark)
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock,
+                   status="started", extra={"resumed": bool(args.resume)})
+    print(f"[memoryagentbench] run folder: {run_dir}")
     model_cfg = config["model"]
     print(f"[memoryagentbench] {len(sessions)} sessions, "
           f"{len({s.metadata['conv_id'] for s in sessions})} unique contexts, "
@@ -185,6 +193,8 @@ def main() -> None:
                 failures.append((comparison["session_id"], strategy, result.get("error")))
         print(f"  {comparison['session_id']}: {'  '.join(cells)} -> winner={comparison['winner']}")
     if failures:
+        write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="failed",
+                       extra={"failed_strategy_runs": len(failures)})
         raise RuntimeError(f"MAB runs failed: {failures}")
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +203,9 @@ def main() -> None:
     print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
     print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
     print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
+    write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="completed",
+                   extra={"failed_strategy_runs": 0})
+    print(f"\n[memoryagentbench] outputs: {run_dir}")
 
 
 if __name__ == "__main__":

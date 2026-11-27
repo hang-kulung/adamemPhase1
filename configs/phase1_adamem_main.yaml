@@ -55,9 +55,7 @@ logging:
   export_memory_state: true
 
 paths:
-  experiments_root: "experiments_adamem_main"
-  datasets_root: "datasets_adamem_main"
-  db_path: "db/experiments_adamem_main.sqlite"
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
 
 versions:
   prompt_version: "adamem_query_v1"

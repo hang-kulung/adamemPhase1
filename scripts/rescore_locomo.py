@@ -1,8 +1,7 @@
 #!/usr/bin/env python
 """Re-score saved LoCoMo runs with the current (strict, v2) scorer - no model calls.
 
-    python scripts/rescore_locomo.py experiments_locomo_dev --datasets datasets_locomo_dev
-    python scripts/rescore_locomo.py experiments_locomo_dev --datasets datasets_locomo_dev --db db/experiments_locomo_dev.sqlite
+    python scripts/rescore_locomo.py outputs/<run>   # also rebuilds <run>/datasets and <run>/experiments.sqlite
 
 Per run it rewrites evaluation.json, metrics.json and the success/score columns of conversation.json
 from the stored responses, keeping the originals as *_v1.json (only the first time). It then rebuilds
@@ -66,12 +65,16 @@ def rescore_run(run_dir: Path, success_f1: float) -> dict | None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("root", nargs="?", default="experiments_locomo_dev")
-    ap.add_argument("--datasets", default=None, help="datasets root to regenerate (e.g. datasets_locomo_dev)")
-    ap.add_argument("--db", default=None, help="sqlite index to rebuild")
+    ap.add_argument("root", help="run folder, e.g. outputs/<benchmark>__<variant>__<timestamp>")
+    ap.add_argument("--datasets", default=None, help="datasets root to regenerate (default: <root>/datasets)")
+    ap.add_argument("--db", default=None, help="sqlite index to rebuild (default: <root>/experiments.sqlite)")
     ap.add_argument("--success-f1", type=float, default=0.5)
     args = ap.parse_args()
     root = Path(args.root)
+    if args.datasets is None and (root / "datasets").is_dir():
+        args.datasets = root / "datasets"
+    if args.db is None and (root / "experiments.sqlite").exists():
+        args.db = root / "experiments.sqlite"
 
     new: dict[tuple, dict] = {}
     for cfg in sorted((root / "raw").rglob("config.json")):

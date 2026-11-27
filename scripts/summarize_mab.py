@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Print a compact summary of evaluated MemoryAgentBench runs.
 
-    python scripts/summarize_mab.py experiments_mab_dev --datasets datasets_mab_dev
+    python scripts/summarize_mab.py outputs/<run>
 """
 from __future__ import annotations
 
@@ -17,10 +17,12 @@ def load(path: Path, default: Any = None) -> Any:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("root", nargs="?", default="experiments_mab_dev")
+    parser.add_argument("root", help="run folder, e.g. outputs/<benchmark>__<variant>__<timestamp>")
     parser.add_argument("--datasets", default=None)
     args = parser.parse_args()
     root = Path(args.root)
+    if args.datasets is None and (root / "datasets").is_dir():
+        args.datasets = root / "datasets"
     configs = sorted((root / "raw" / "memoryagentbench").rglob("config.json"))
     print("== RUNS ==")
     print("session | strategy | seed | status | substring success | strict exact | scored | retrieval recall | total s")

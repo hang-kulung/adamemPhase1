@@ -1,8 +1,7 @@
 #!/usr/bin/env python
 """Print a compact summary of a LoCoMo run (also saved to <experiments_root>/summary_locomo.txt).
 
-    python scripts/summarize_locomo.py                              # experiments_locomo_dev
-    python scripts/summarize_locomo.py experiments_locomo_dev --datasets datasets_locomo_dev
+    python scripts/summarize_locomo.py outputs/<run>
 Paste the output (or the .txt file) when asking for an analysis.
 """
 from __future__ import annotations
@@ -22,10 +21,12 @@ def cut(x, n=60):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("root", nargs="?", default="experiments_locomo_dev")
+    ap.add_argument("root", help="run folder, e.g. outputs/<benchmark>__<variant>__<timestamp>")
     ap.add_argument("--datasets", default=None)
     args = ap.parse_args()
     root = Path(args.root)
+    if args.datasets is None and (root / "datasets").is_dir():
+        args.datasets = root / "datasets"
     out: list[str] = []
     p = out.append
 

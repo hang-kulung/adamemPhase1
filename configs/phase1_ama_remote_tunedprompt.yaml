@@ -1,0 +1,77 @@
+# AdaMem Phase 1 - AMA remote run, MEM1 contract_v1_1 with the TUNED prompt profile
+# (agents/mem1/prompts/instruction_tuned.md) on untuned Qwen2.5-7B-Instruct weights.
+# Same sessions/model/embedder as configs/phase1_ama_remote_sample.yaml; RAG/Episodic prompts unchanged. Frozen: copy to change.
+experiment:
+  name: adamem_phase1_ama_remote_tunedprompt
+  version: remote_tunedprompt
+model:
+  hf_name: Qwen/Qwen2.5-7B-Instruct
+  backbone: Qwen2.5-7B-Instruct
+  generation_backend: remote
+  device: cuda
+  dtype: float16
+  quantization: 4bit
+  attn_implementation: sdpa
+  temperature: 0.0
+  max_new_tokens: 48
+strategies:
+- rag
+- episodic
+- mem1
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+  backend: remote
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 120
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: base
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: ama_bench
+  data_path: benchmarks/ama_bench/data/test/open_end_qa_set.jsonl
+  domains:
+  - TEXT2SQL
+  - WEB
+  max_total_tokens: 32768
+  num_episodes: null
+  question_types:
+  - A
+  - B
+  - C
+  - D
+  window_seed: 1337
+  session_ids:
+  - ama_text2sql_128
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+  success_f1: 0.5
+  judge:
+    enabled: false
+    kind: none
+    config: null
+pilot:
+  seeds:
+  - 1337
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
+versions:
+  prompt_version: prompt_v2_ama+mem1_contract_v1_1_tuned
+  evaluation_version: ama_proxy_v1
+  labeling_version: label_v2
+models_file: configs/mem1_models_remote_7b_tuned_prompt.yaml

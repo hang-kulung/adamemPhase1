@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 """Strength / weakness analysis of the memory strategies on LoCoMo runs (RAG, Episodic, MEM1).
 
-    python scripts/analyze_locomo.py experiments_locomo_dev
-    python scripts/analyze_locomo.py experiments_locomo_dev --focus rag episodic
+    python scripts/analyze_locomo.py outputs/<run>
+    python scripts/analyze_locomo.py outputs/<run> --focus rag episodic
 
 Run scripts/rescore_locomo.py first on runs made with the old scorer. Reads only saved artifacts (no model).
 Writes <root>/analysis_locomo.txt, analysis_locomo.json and analysis_questions.csv.
@@ -154,7 +154,7 @@ def summarize(rs: list[dict]) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("root", nargs="?", default="experiments_locomo_dev")
+    ap.add_argument("root", help="run folder, e.g. outputs/<benchmark>__<variant>__<timestamp>")
     ap.add_argument("--focus", nargs="*", default=["rag", "episodic"], help="pair shown first in comparisons")
     args = ap.parse_args()
     root = Path(args.root)

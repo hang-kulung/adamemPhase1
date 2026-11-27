@@ -216,7 +216,8 @@ def main() -> int:
     parser.add_argument("--models-file", default="configs/mem1_models.yaml")
     parser.add_argument("--profile", default="tuned", choices=("tuned", "base_instructed"))
     parser.add_argument("--mock", action="store_true", help="run deterministic no-weight plumbing preflight")
-    parser.add_argument("--output", default="docs/mem1_preflight")
+    parser.add_argument("--output", default=None,
+                        help="report path stem; default outputs/mem1_preflight__<profile>[__mock]__<timestamp>/report")
     parser.add_argument("--benchmarks", nargs="+", choices=tuple(BENCH_CONFIGS), default=list(BENCH_CONFIGS))
     args = parser.parse_args()
     if not args.mock and args.profile == "base_instructed":
@@ -245,6 +246,11 @@ def main() -> int:
                   f"queries={result['query_steps']} strict={result['strict_format_ok_rate']:.1%} "
                   f"verdict={_gate(result)}")
             results.append(result)
+    if args.output is None:
+        import time
+        folder = "__".join(["mem1_preflight", args.profile] + (["mock"] if args.mock else [])
+                           + [time.strftime("%Y%m%d-%H%M%S")])
+        args.output = f"outputs/{folder}/report"
     _write_report(results, (ROOT / args.output).resolve(), args.mock)
     print(f"[preflight] wrote {(ROOT / args.output).resolve()}.md and .json")
     return 0

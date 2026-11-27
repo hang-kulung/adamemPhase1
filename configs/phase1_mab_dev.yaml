@@ -61,9 +61,7 @@ logging:
   export_memory_state: true
 
 paths:
-  experiments_root: "experiments_mab_dev"
-  datasets_root: "datasets_mab_dev"
-  db_path: "db/experiments_mab_dev.sqlite"
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
 
 versions:
   prompt_version: "mab_fc_freshness_v1"

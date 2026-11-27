@@ -1,0 +1,69 @@
+# AdaMem Phase 1 - MAB remote sample run (frozen; copy for any new setting).
+# Derived from configs/phase1_mab_dev.yaml: only model, embedding, benchmark selection, and paths changed.
+# Qwen2.5-7B-Instruct (4-bit NF4, fp16 compute) and BGE run on the Colab T4 served by
+# remote/qwen_server.py; the endpoint comes from .env (ADAMEM_REMOTE_URL), not this file.
+experiment:
+  name: adamem_phase1_mab_remote_sample
+  version: remote_sample
+model:
+  hf_name: Qwen/Qwen2.5-7B-Instruct
+  backbone: Qwen2.5-7B-Instruct
+  generation_backend: remote
+  device: cuda
+  dtype: float16
+  quantization: 4bit
+  attn_implementation: sdpa
+  temperature: 0.0
+  max_new_tokens: 48
+strategies:
+- rag
+- episodic
+- mem1
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+  backend: remote
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 120
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: base
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: memoryagentbench
+  data_path: benchmarks/memoryagentbench/data/Conflict_Resolution.parquet
+  subsets:
+  - fc_sh
+  context_lengths:
+  - 6000
+  chunk_tokens: 4096
+  num_contexts: null
+  max_questions: 10
+  window_seed: 1337
+  session_ids:
+  - mab_fc_sh_6k_r4
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+pilot:
+  seeds:
+  - 1337
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
+versions:
+  prompt_version: mab_fc_freshness_v1
+  evaluation_version: mab_match_v1
+  labeling_version: label_v2
