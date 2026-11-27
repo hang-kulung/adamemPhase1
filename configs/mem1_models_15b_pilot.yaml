@@ -1,0 +1,24 @@
+# Pilot-only model registry for contract-format testing with Qwen2.5-1.5B.
+# MEM1 uses the untuned instruct checkpoint with the base_instructed contract profile.
+
+models:
+  base:
+    kind: base
+    hf_name: Qwen/Qwen2.5-1.5B-Instruct
+    generation_backend: transformers
+    device: cpu
+    dtype: float32
+    quantization: none
+
+agents:
+  rag: base
+  episodic: base
+  mem1: base
+
+hidden_states: base
+judge: base
+
+mem1:
+  interface: contract_v1_1
+  contract_file: configs/mem1_contract.yaml
+  prompt_profile: base_instructed

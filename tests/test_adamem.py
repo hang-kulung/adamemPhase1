@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from benchmarks.adamem import _artifact_text, load_adamem
-from evaluator.adamem_metrics import _parse_judge, deterministic_match
+from evaluator.adamem_metrics import _answer_text, _parse_judge, deterministic_match
 from evaluator.evaluator import evaluate_turn
 from agents.rag.agent import RAGAgent, SimpleEmbedder
 from llm.qwen_wrapper import GenerationResult, MockBackend
@@ -69,6 +69,11 @@ def test_deterministic_normalization_and_judge_parse():
     assert _parse_judge('{"correct": true, "score": 0.9, "brief_reason": "supported"}') == (
         True, 0.9, "supported", None)
     assert _parse_judge("not json")[3] == "invalid_judge_json"
+
+
+def test_output_answer_extraction_is_backward_compatible():
+    assert _answer_text("<IS>state</IS><output>contract result</output>") == "contract result"
+    assert _answer_text("<IS>state</IS><answer>legacy result</answer>") == "legacy result"
 
 
 def test_hybrid_metric_dispatch_uses_judge_correctness():

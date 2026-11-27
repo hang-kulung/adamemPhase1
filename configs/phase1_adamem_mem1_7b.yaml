@@ -1,0 +1,60 @@
+experiment:
+  name: adamem_phase1_adamem_mem1_7b
+  version: mem1_7b_preflighted
+model:
+  hf_name: Qwen/Qwen2.5-7B
+  backbone: Qwen/Qwen2.5-7B
+  generation_backend: transformers
+  device: cuda
+  dtype: float16
+  quantization: none
+  temperature: 0.0
+  max_new_tokens: 64
+strategies:
+- rag
+- episodic
+- mem1
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 120
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: base
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: adamem
+  data_dir: benchmarks/adamem/data
+  subset: pilot
+  session_ids: null
+evaluation:
+  primary_metric: task_success_rate
+  judge_model: same_as_agent
+  deterministic_normalization: case_whitespace_punctuation_articles
+  mem1_state_token_recall: 0.7
+pilot:
+  seeds:
+  - 1337
+logging:
+  export_memory_state: true
+paths:
+  experiments_root: experiments_adamem_mem1_7b
+  datasets_root: datasets_adamem_mem1_7b
+  db_path: db/experiments_adamem_mem1_7b.sqlite
+versions:
+  prompt_version: adamem_query_v1
+  evaluation_version: adamem_hybrid_v1
+  labeling_version: label_v2
+models_file: configs/mem1_models.yaml

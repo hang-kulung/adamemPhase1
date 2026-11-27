@@ -7,6 +7,8 @@ from typing import Any, Optional
 
 from evaluator.locomo_metrics import score_locomo
 from evaluator.adamem_metrics import score_adamem
+from evaluator.ama_metrics import score_ama
+from evaluator.mab_metrics import score_mab
 from llm.qwen_wrapper import LLMBackend
 from schema.task_session import TaskSession, Turn
 
@@ -62,6 +64,12 @@ def evaluate_turn(session: TaskSession, turn: Turn, response: str, llm: LLMBacke
     if metric == "adamem_hybrid":
         d = score_adamem(turn, response, llm, params.get("judge_model", "unknown"))
         return EvalResult(d["task_success"], d["answer_accuracy"], judge=d["judge"], details=d["details"])
+    if metric == "mab_match":
+        d = score_mab(turn, response)
+        return EvalResult(d["success"], d["accuracy"], details=d)
+    if metric == "ama_match":
+        d = score_ama(response, turn.expected_answer, turn.metadata.get("ama_type"))
+        return EvalResult(d["success"], d["token_f1"], details=d)
     if turn.expected_answer is not None and session.reward_type == "dense":
         return exact_match(response, turn.expected_answer)
     if "requirements" in turn.metadata:

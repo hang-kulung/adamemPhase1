@@ -36,10 +36,11 @@ class WriteRecord:
 @dataclass
 class GenerationRecord:
     turn_id: str
-    prompt: str
+    prompt: str | list[dict[str, str]]
     response: str
     generation_latency_ms: float
     hidden_state_ref: Optional[str] = None
+    strategy_specific: dict[str, Any] = field(default_factory=dict)
 
 
 class MemoryAgent(ABC):

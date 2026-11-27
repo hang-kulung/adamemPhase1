@@ -27,8 +27,10 @@ environments without GPU/model access — like this one.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import time
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import numpy as np
@@ -51,11 +53,13 @@ class LLMBackend(ABC):
     hidden_dim: int
 
     @abstractmethod
-    def generate(self, prompt: str, max_new_tokens: int, temperature: float) -> GenerationResult:
+    def generate(self, prompt: str | list[dict[str, str]], max_new_tokens: int,
+                 temperature: float) -> GenerationResult:
         ...
 
     @abstractmethod
-    def extract_hidden_state(self, prompt: str, response: str, layer_index: int = -1) -> HiddenStateResult:
+    def extract_hidden_state(self, prompt: str | list[dict[str, str]], response: str,
+                             layer_index: int = -1) -> HiddenStateResult:
         ...
 
 
@@ -68,18 +72,24 @@ class MockBackend(LLMBackend):
 
     hidden_dim = 4096
 
-    def generate(self, prompt: str, max_new_tokens: int, temperature: float) -> GenerationResult:
+    def generate(self, prompt: str | list[dict[str, str]], max_new_tokens: int,
+                 temperature: float) -> GenerationResult:
         t0 = time.perf_counter()
         # Deterministic pseudo-response derived from prompt hash, so repeated
         # runs with the same seed/prompt are reproducible in tests.
-        h = hashlib.sha256(prompt.encode()).hexdigest()[:8]
-        response = f"[MOCK_RESPONSE_{h}] answer based on: {prompt[-60:]!r}"
+        prompt_text = (prompt if isinstance(prompt, str) else
+                       "\n".join(f"{m['role']}: {m['content']}" for m in prompt))
+        h = hashlib.sha256(prompt_text.encode()).hexdigest()[:8]
+        tail = prompt[-60:] if isinstance(prompt, str) else prompt[-1]["content"][-60:]
+        response = f"[MOCK_RESPONSE_{h}] answer based on: {tail!r}"
         latency_ms = (time.perf_counter() - t0) * 1000
         return GenerationResult(response=response, generation_latency_ms=latency_ms)
 
     def extract_hidden_state(self, prompt: str, response: str, layer_index: int = -1) -> HiddenStateResult:
         t0 = time.perf_counter()
-        seed = int(hashlib.sha256((prompt + response).encode()).hexdigest()[:8], 16)
+        prompt_text = (prompt if isinstance(prompt, str) else
+                       "\n".join(f"{m['role']}: {m['content']}" for m in prompt))
+        seed = int(hashlib.sha256((prompt_text + response).encode()).hexdigest()[:8], 16)
         rng = np.random.default_rng(seed)
         vector = rng.normal(size=(self.hidden_dim,)).astype(np.float32)
         latency_ms = (time.perf_counter() - t0) * 1000
@@ -87,7 +97,8 @@ class MockBackend(LLMBackend):
 
 
 class QwenBackend(LLMBackend):
-    def __init__(self, model_name, device="cpu", dtype="float32", quantization="none"):
+    def __init__(self, model_name, device="cpu", dtype="float32", quantization="none",
+                 attn_implementation=None):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         self._torch = torch
@@ -97,6 +108,8 @@ class QwenBackend(LLMBackend):
 
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         kwargs = {"torch_dtype": torch_dtype}
+        if attn_implementation:
+            kwargs["attn_implementation"] = attn_implementation
         if quantization == "4bit":
             from transformers import BitsAndBytesConfig
             kwargs["quantization_config"] = BitsAndBytesConfig(
@@ -108,10 +121,22 @@ class QwenBackend(LLMBackend):
             self.model.to(device)
         self.model.eval()
         self.hidden_dim = self.model.config.hidden_size   # read, never hardcode
+        self._supports_logits_to_keep = "logits_to_keep" in inspect.signature(self.model.forward).parameters
+        self._adapter_disabled = False
+
+    def _inference_context(self):
+        if self._adapter_disabled:
+            disable = getattr(self.model, "disable_adapter", None)
+            if disable is None:
+                raise RuntimeError("base-model routing expected a PEFT model with disable_adapter()")
+            return disable()
+        return nullcontext()
 
     def _apply_chat(self, prompt):
+        messages = (prompt if isinstance(prompt, list)
+                    else [{"role": "user", "content": prompt}])
         return self.tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}],
+            messages,
             tokenize=False, add_generation_prompt=True)
 
     def generate(self, prompt, max_new_tokens, temperature):
@@ -120,10 +145,15 @@ class QwenBackend(LLMBackend):
         do_sample = temperature > 0.0
         gen_kwargs = dict(max_new_tokens=max_new_tokens, do_sample=do_sample,
                           pad_token_id=self.tokenizer.eos_token_id)
+        # Avoid materializing vocabulary logits for every prompt position. This
+        # matters for long-context prefill; generation only needs the final one.
+        if self._supports_logits_to_keep:
+            gen_kwargs["logits_to_keep"] = 1
         if do_sample:
             gen_kwargs["temperature"] = temperature
-        with self._torch.no_grad():
-            out = self.model.generate(**enc, **gen_kwargs)
+        with self._inference_context():
+            with self._torch.no_grad():
+                out = self.model.generate(**enc, **gen_kwargs)
         response = self.tokenizer.decode(
             out[0][enc["input_ids"].shape[1]:], skip_special_tokens=True)
         return GenerationResult(response, (time.perf_counter() - t0) * 1000)
@@ -133,9 +163,18 @@ class QwenBackend(LLMBackend):
         prompt_text = self._apply_chat(prompt)
         prompt_len = len(self.tokenizer(prompt_text)["input_ids"])
         enc = self.tokenizer(prompt_text + response, return_tensors="pt").to(self.model.device)
-        with self._torch.no_grad():
-            out = self.model(**enc, output_hidden_states=True)
-        resp_hidden = out.hidden_states[layer_index][0][prompt_len:]
+        with self._inference_context():
+            with self._torch.no_grad():
+                # Call the base transformer directly: the causal-LM wrapper would
+                # also produce vocabulary logits, and output_hidden_states=True
+                # would retain every layer across the full long prompt. The final
+                # base-model output is the same final-layer representation used by
+                # the old implementation, without those large intermediate lists.
+                base_model = self.model.base_model
+                out = base_model(**enc, output_hidden_states=False, use_cache=False)
+        resp_hidden = out.last_hidden_state[0][prompt_len:]
+        if resp_hidden.shape[0] == 0:
+            resp_hidden = out.last_hidden_state[0, -1:]
         vec = resp_hidden.mean(dim=0).float().cpu().numpy()
         return HiddenStateResult(vec, (time.perf_counter() - t0) * 1000, layer_index)
 
@@ -149,6 +188,10 @@ def build_backend(config):
         device=m.get("device", "cpu"),
         dtype=m.get("dtype", "float32"),
         quantization=m.get("quantization", "none"),
+        # Qwen2 supports PyTorch SDPA, which avoids the large eager-attention
+        # score tensor on long prompt prefill. This is an execution setting and
+        # intentionally does not alter the frozen experiment config/hash.
+        attn_implementation=m.get("attn_implementation", "sdpa"),
     )
 
 # def build_backend(config: dict) -> LLMBackend:

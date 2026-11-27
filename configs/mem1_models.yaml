@@ -1,0 +1,28 @@
+# Phase 2 registry. Replace the tuned checkpoint placeholder when its location
+# and format are available. This file does not start a model run by itself.
+models:
+  base:
+    kind: base
+    hf_name: Qwen/Qwen2.5-7B
+    generation_backend: transformers
+    device: cuda
+    dtype: float16
+    quantization: none
+  mem1_tuned:
+    kind: adapter
+    path_or_hf_name: REPLACE_WITH_MEM1_TUNED_ADAPTER_PATH_OR_HF_ID
+    base_model: base
+    sha256: null
+    dtype: float16
+
+agents:
+  rag: base
+  episodic: base
+  mem1: mem1_tuned
+hidden_states: base
+judge: base
+
+mem1:
+  interface: contract_v1_1
+  contract_file: configs/mem1_contract.yaml
+  prompt_profile: tuned

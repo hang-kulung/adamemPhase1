@@ -96,7 +96,8 @@ class EpisodicAgent(MemoryAgent):
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
         if turn.role == "query":
-            prompt = query_prompt("Episodic memory", retrieved_context, turn.observation)
+            prompt = query_prompt("Episodic memory", retrieved_context, turn.observation,
+                                  turn.metadata.get("query_instruction"))
         else:
             prompt = f"Episodic memory:\n{retrieved_context}\n\nObservation:\n{turn.observation}\n\nResponse:"
         g = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
@@ -160,3 +161,11 @@ class EpisodicAgent(MemoryAgent):
         disk = sqlite3.connect(out / "episodes.sqlite")
         self._conn.backup(disk)
         disk.close()
+
+    def restore_state(self, in_dir) -> None:
+        from pathlib import Path
+        source = Path(in_dir) / "episodes.sqlite"
+        self._conn.close()
+        self._conn = sqlite3.connect(str(source))
+        self._turn_counter = self._conn.execute(
+            "SELECT COUNT(*) FROM episodes WHERE is_reflection=0").fetchone()[0]

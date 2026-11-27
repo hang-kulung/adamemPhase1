@@ -107,7 +107,8 @@ class RAGAgent(MemoryAgent):
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
         if turn.role == "query":
-            prompt = query_prompt("Memories", retrieved_context, turn.observation)
+            prompt = query_prompt("Memories", retrieved_context, turn.observation,
+                                  turn.metadata.get("query_instruction"))
         else:
             prompt = f"Context:\n{retrieved_context}\n\nObservation:\n{turn.observation}\n\nResponse:"
         g = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
@@ -143,3 +144,15 @@ class RAGAgent(MemoryAgent):
             json.dump({"ids": ids, "store": self._store, "source": self._source}, f, indent=2)
         if self._index._use_faiss:
             self._index._faiss.write_index(self._index._index, str(out / "index.faiss"))
+
+    def restore_state(self, in_dir) -> None:
+        import json
+        from pathlib import Path
+        source = Path(in_dir)
+        payload = json.loads((source / "store.json").read_text(encoding="utf-8"))
+        vectors = np.load(source / "vectors.npy")
+        self.reset()
+        for memory_id, vector in zip(payload["ids"], vectors):
+            self._index.add(memory_id, vector.astype(np.float32))
+        self._store = payload["store"]
+        self._source = payload["source"]

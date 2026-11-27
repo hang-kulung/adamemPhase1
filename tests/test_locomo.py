@@ -32,6 +32,9 @@ def test_scorer():
     r = "<IS>Caroline researched adoption agencies.</IS><answer>unknown</answer>"
     assert extract_answer(r) == "unknown" and score_locomo(4, r, "adoption agencies")["success"] is False
     assert extract_answer("<IS>blue</IS> I do not know") == "I do not know"
+    assert extract_answer("<IS>state</IS><output>contract answer</output>") == "contract answer"
+    assert extract_answer("<answer>legacy answer</answer>") == "legacy answer"
+    assert extract_answer("<answer>legacy</answer><IS>state</IS><output>preferred</output>") == "preferred"
 
 
 def test_window_counts():

@@ -1,0 +1,86 @@
+# AdaMem Phase 1 - LoCoMo MEM1 contract pilot with Qwen2.5-1.5B.
+# Contract-format check only; model responses are not tuned compliance evidence.
+
+experiment:
+  name: adamem_phase1_locomo_mem1_15b_pilot
+  version: mem1_contract_15b_pilot
+
+model:
+  hf_name: Qwen/Qwen2.5-1.5B-Instruct
+  backbone: Qwen2.5-1.5B-Instruct
+  generation_backend: transformers
+  device: cpu
+  dtype: float32
+  quantization: none
+  temperature: 0.0
+  max_new_tokens: 48
+
+strategies:
+- rag
+- episodic
+- mem1
+
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+
+rag:
+  top_k: 5
+
+episodic:
+  reflection_interval_turns: 5
+  reflection_max_new_tokens: 120
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: base
+
+tool_mode:
+  replay: true
+  strict: true
+
+benchmark:
+  name: locomo
+  data_path: benchmarks/locomo/data/locomo10.json
+  window_sessions: 1
+  categories:
+  - 1
+  - 2
+  - 3
+  - 4
+  conv_ids:
+  - conv-26
+  num_windows: 1
+  min_questions: 3
+  window_seed: 1337
+  session_ids: null
+
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+  success_f1: 0.5
+
+pilot:
+  seeds:
+  - 1337
+
+logging:
+  export_memory_state: true
+
+paths:
+  experiments_root: experiments_locomo_mem1_15b_pilot
+  datasets_root: datasets_locomo_mem1_15b_pilot
+  db_path: db/experiments_locomo_mem1_15b_pilot.sqlite
+
+versions:
+  prompt_version: mem1_contract_v1_1_15b_pilot
+  evaluation_version: locomo_f1_official
+  labeling_version: label_v2
+
+models_file: configs/mem1_models_15b_pilot.yaml

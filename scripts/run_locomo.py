@@ -20,14 +20,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agents.episodic.agent import EpisodicAgent
-from agents.mem1.agent import MEM1Agent
+from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
 from benchmarks.locomo import load_locomo, write_manifest
 from db.index import build_index
 from labeling.importance_labels import generate_importance_dataset
 from labeling.read_mlp_labels import generate_read_mlp_dataset
 from labeling.write_mlp_labels import generate_write_mlp_dataset
-from llm.qwen_wrapper import build_backend
+from llm.model_registry import (attach_model_registry_metadata, build_model_routing,
+                                load_model_registry)
 from runner.experiment_runner import run_phase1
 
 
@@ -64,6 +65,8 @@ def main() -> None:
                            for k, v in config["paths"].items()}
     if args.num_windows is not None:
         config["benchmark"]["num_windows"] = args.num_windows
+    model_registry = load_model_registry(config, ROOT)
+    attach_model_registry_metadata(config, model_registry)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
 
     b, m = config["benchmark"], config["model"]
@@ -99,25 +102,31 @@ def main() -> None:
         print(f"  {s.session_id}: ingest={s.metadata['num_ingest']} queries={s.metadata['num_queries']} "
               f"{s.metadata['queries_by_category']}")
 
-    llm = build_backend(config)            # loaded once and shared by all agents
+    routing = build_model_routing(config, ROOT, model_registry)
+    llm = routing.for_role("hidden_states")
     embedder = build_embedder(config["embedding"])
     temp, answer_tokens = m.get("temperature", 0.0), m.get("max_new_tokens", 48)
 
     def agent_builder(strategy: str):
         if strategy == "rag":
-            return RAGAgent(llm, embedder, top_k=config["rag"]["top_k"], max_new_tokens=answer_tokens, temperature=temp)
+            return RAGAgent(routing.for_agent(strategy), embedder, top_k=config["rag"]["top_k"],
+                            max_new_tokens=answer_tokens, temperature=temp)
         if strategy == "episodic":
             e = config["episodic"]
-            return EpisodicAgent(llm, embedder, e["reflection_interval_turns"], e["retrieval_weights"], e["top_k"],
+            return EpisodicAgent(routing.for_agent(strategy), embedder, e["reflection_interval_turns"],
+                                 e["retrieval_weights"], e["top_k"],
                                  answer_tokens, temp, e.get("reflection_max_new_tokens", 200))
         if strategy == "mem1":
             c = config["mem1"]
-            return MEM1Agent(llm, c["is_state_max_tokens"], c.get("max_new_tokens", 320), temp)
+            return build_mem1_agent(routing.for_agent(strategy), c,
+                                    model_registry.content if model_registry else None,
+                                    ROOT, config["benchmark"]["name"], temp)
         raise ValueError(strategy)
 
     comparisons = run_phase1(sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
                              experiments_root, config, config_hash, config["tool_mode"]["strict"],
-                             write_comparisons=args.strategy is None)
+                             write_comparisons=args.strategy is None,
+                             judge_llm=routing.for_role("judge"))
 
     print("\n[locomo] per-session results (success rate / mean F1):")
     for c in comparisons:

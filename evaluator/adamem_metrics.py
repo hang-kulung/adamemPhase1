@@ -42,6 +42,9 @@ def deterministic_match(response: str, expected: Any, expected_short: Any = None
 
 
 def _answer_text(response: str) -> str:
+    m = re.search(r"<output>(.*?)</output>", response, flags=re.I | re.S)
+    if m:
+        return m.group(1).strip()
     m = re.search(r"<answer>(.*?)</answer>", response, flags=re.I | re.S)
     if m:
         return m.group(1).strip()

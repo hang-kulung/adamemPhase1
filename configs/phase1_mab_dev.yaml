@@ -1,0 +1,71 @@
+# AdaMem Phase 1 - MemoryAgentBench FactConsolidation dev config.
+# Small CPU/mock runs validate the pipeline; use a separate frozen config for real inference.
+
+experiment:
+  name: adamem_phase1_memoryagentbench_dev
+  version: "dev"
+
+model:
+  hf_name: "Qwen/Qwen2.5-0.5B-Instruct"
+  backbone: "Qwen2.5-0.5B-Instruct"
+  generation_backend: "transformers"
+  device: "cpu"
+  dtype: "float32"
+  quantization: "none"
+  temperature: 0.0
+  max_new_tokens: 48
+
+strategies: [rag, episodic, mem1]
+
+embedding:
+  model: "BAAI/bge-small-en-v1.5"
+  dim: 384
+
+rag:
+  top_k: 5
+
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights: {recency: 0.34, relevance: 0.33, importance: 0.33}
+  top_k: 5
+  reflection_max_new_tokens: 120
+
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: "base"
+
+tool_mode:
+  replay: true
+  strict: true
+
+benchmark:
+  name: memoryagentbench
+  data_path: "benchmarks/memoryagentbench/data/Conflict_Resolution.parquet"
+  subsets: [fc_sh, fc_mh]
+  context_lengths: [6000, 32000]
+  chunk_tokens: 4096
+  num_contexts: null
+  max_questions: 10
+  window_seed: 1337
+  session_ids: null
+
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+
+pilot:
+  seeds: [1337]
+
+logging:
+  export_memory_state: true
+
+paths:
+  experiments_root: "experiments_mab_dev"
+  datasets_root: "datasets_mab_dev"
+  db_path: "db/experiments_mab_dev.sqlite"
+
+versions:
+  prompt_version: "mab_fc_freshness_v1"
+  evaluation_version: "mab_match_v1"
+  labeling_version: "label_v2"

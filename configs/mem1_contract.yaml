@@ -1,0 +1,119 @@
+contract_version: v1.1
+supersedes: v1.0
+
+input_tags:
+  - name: user
+    required: true
+    repeatable: false
+    format: text
+    source: user
+  - name: tools
+    required: true
+    repeatable: false
+    format: json
+    source: tools
+    default: {tools: []}
+  - name: context
+    required: false
+    repeatable: false
+    format: text
+    source: context
+  - name: IS
+    required: true
+    repeatable: false
+    format: text
+    source: previous_state
+    default: ""
+  - name: tool_result
+    required: false
+    repeatable: true
+    format: json
+    source: tool_results
+    schema: tool_result_schema
+input_sources:
+  user: user
+  tools: tools
+  state: previous_state
+  context: context
+  tool_result: tool_results
+
+output_tags:
+  state_tag: IS
+  state_count: 1
+  tool_call_tag: tool_call
+  alternatives: [tool_call, output]
+  exactly_one_of: [tool_call, output]
+  order: [state_tag, response_alternative]
+  allow_whitespace_between_tags: true
+  forbidden_in_output: [context, tool_result, user, tools]
+  tool_call_schema:
+    type: object
+    required: [name, arguments]
+    properties:
+      name: {type: string}
+      arguments: {type: object}
+
+tool_result_schema:
+  type: object
+  required: [content, isError]
+  properties:
+    content: {type: array}
+    isError: {type: boolean}
+    structuredContent: {type: object, required: false}
+tool_result_block:
+  type_field: type
+  type_value: text
+  text_field: text
+
+ingest:
+  user_source: user
+  user_text_file: ingest_user.txt
+  observation_slots:
+    locomo: context
+    memoryagentbench: context
+    adamem:
+      default: context
+      selector:
+        metadata_field: speaker
+        equals: tool
+        slot: tool_result
+    ama_bench: tool_result
+  task_header_benchmark: ama_bench
+  task_header_prefix: "Task: "
+  task_header_separator: "\n\n"
+  action_visibility: folded
+  is_error_default: false
+  stray_tool_call: log_and_ignore
+
+query:
+  user_source: user
+  state_source: previous_state
+  answer_tag: output
+  discard_generated_state: true
+  stray_tool_call_policy: none
+
+generation:
+  max_new_tokens: 512
+  is_state_max_tokens: 512
+  temperature: 0.0
+  stop: []
+
+validator:
+  strict:
+    exactly_one_state: true
+    exactly_one_response_alternative: true
+    response_alternative_exclusive: true
+    state_precedes_response: true
+    valid_tool_call_json: true
+    no_forbidden_tags: true
+    no_unknown_tags: true
+    whitespace_only_between_root_sections: true
+    no_nested_sections: true
+    non_empty_state: true
+    well_formed_tags: true
+  lenient:
+    non_empty_state_extractable: true
+
+prompt_profiles:
+  base_instructed: instruction_base.md
+  tuned: instruction_tuned.md

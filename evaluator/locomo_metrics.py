@@ -65,12 +65,16 @@ def f1_multi(prediction: str, ground_truth: str) -> float:
 
 
 _ANSWER = re.compile(r"<answer>(.*?)</answer>", re.DOTALL | re.IGNORECASE)
+_OUTPUT = re.compile(r"<output>(.*?)</output>", re.DOTALL | re.IGNORECASE)
 _IS_BLOCK = re.compile(r"<IS>.*?</IS>", re.DOTALL)
 
 
 def extract_answer(response: str) -> str:
     """Pull the answer out of a response. MEM1 replies may carry an <IS> memory block, which must
     never be scored as the answer (it could contain the gold fact without answering the question)."""
+    output = _OUTPUT.search(response)
+    if output:
+        return output.group(1).strip()
     m = _ANSWER.search(response)
     if m:
         return m.group(1).strip()
