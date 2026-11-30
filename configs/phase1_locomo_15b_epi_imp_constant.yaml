@@ -1,0 +1,81 @@
+experiment:
+  name: adamem_phase1_locomo_15b_epi_imp_constant
+  version: ablation_constant
+model:
+  hf_name: Qwen/Qwen2.5-1.5B-Instruct
+  backbone: Qwen2.5-1.5B-Instruct
+  generation_backend: transformers
+  device: cpu
+  dtype: float32
+  quantization: none
+  temperature: 0.0
+  max_new_tokens: 48
+strategies: [episodic]
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 120
+  importance:
+    mode: constant
+    reflection: mean_of_sources
+    rule_file: configs/episodic_importance_heuristic_v1.yaml
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: base
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: locomo
+  data_path: benchmarks/locomo/data/locomo10.json
+  window_sessions: 1
+  categories: [1, 2, 3, 4]
+  conv_ids: null
+  num_windows: null
+  min_questions: 3
+  window_seed: 1337
+  session_ids:
+  - locomo_conv-41_s17
+  - locomo_conv-41_s31
+  - locomo_conv-43_s03
+  - locomo_conv-43_s11
+  - locomo_conv-43_s19
+  - locomo_conv-43_s20
+  - locomo_conv-43_s27
+  - locomo_conv-43_s29
+  - locomo_conv-47_s24
+  - locomo_conv-48_s04
+  - locomo_conv-48_s07
+  - locomo_conv-48_s19
+  - locomo_conv-48_s23
+  - locomo_conv-49_s11
+  - locomo_conv-49_s14
+  - locomo_conv-49_s22
+  - locomo_conv-50_s07
+  - locomo_conv-50_s15
+  - locomo_conv-50_s19
+  - locomo_conv-50_s28
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+  success_f1: 0.5
+pilot:
+  seeds: [1337]
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs
+versions:
+  prompt_version: prompt_v2_locomo
+  evaluation_version: locomo_f1_official
+  labeling_version: label_v2

@@ -100,7 +100,8 @@ def test_episodic_components_are_minmax_normalized():
         def encode(self, text):
             return np.asarray(self.vectors[text], dtype=np.float32)
 
-    agent = EpisodicAgent(LLM, _ControlledEmbedder(), reflection_interval_turns=99, top_k=3)
+    agent = EpisodicAgent(LLM, _ControlledEmbedder(), reflection_interval_turns=99, top_k=3,
+                          importance_config={"mode": "constant"})
     for i, text in enumerate(("first", "second", "third"), 1):
         agent.observe(Turn(f"D1_{i}", None, text, role="ingest"))
     _, record = agent.retrieve(Turn("q1", "q", "query", role="query"))

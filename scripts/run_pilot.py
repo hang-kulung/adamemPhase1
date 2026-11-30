@@ -27,6 +27,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from agents.episodic.agent import EpisodicAgent
+from agents.episodic.importance import importance_rule_metadata
 from agents.mem1.agent import MEM1Agent
 from agents.rag.agent import RAGAgent
 from benchmarks.pilot_synthetic import build_pilot_sessions
@@ -54,6 +55,7 @@ def main() -> None:
         config["model"]["generation_backend"] = "mock"
 
     config.setdefault("benchmark", {}).setdefault("name", "pilot_synthetic")
+    importance_rule_metadata(config, root)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
     run_dir = assign_output_paths(config, args.config, mock=args.mock)
     print(f"[pilot] run folder: {run_dir}")
@@ -75,6 +77,8 @@ def main() -> None:
                 reflection_interval_turns=config["episodic"]["reflection_interval_turns"],
                 retrieval_weights=config["episodic"]["retrieval_weights"],
                 top_k=config["episodic"]["top_k"],
+                importance_config=config["episodic"].get("importance"),
+                benchmark=config["benchmark"].get("name"),
             )
         if strategy == "mem1":
             return MEM1Agent(llm, is_state_max_tokens=config["mem1"]["is_state_max_tokens"])

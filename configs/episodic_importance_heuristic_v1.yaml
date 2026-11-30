@@ -1,0 +1,53 @@
+rule_name: heuristic_v1
+scale:
+  minimum: 1.0
+  maximum: 10.0
+
+features:
+  numeric_weight: 0.25
+  entity_weight: 0.20
+  fact_weight: 0.15
+  tool_weight: 0.10
+  novelty_weight: 0.30
+
+text:
+  density_floor_tokens: 20
+  numeric_saturation_percent: 2.0
+  entity_saturation_percent: 5.0
+
+novelty:
+  first_memory: 0.5
+  mock_embedding: 0.5
+  high_similarity: 0.90
+  low_similarity: 0.50
+
+combination:
+  importance_offset: 1.0
+  importance_span: 9.0
+
+observation_kinds:
+  dialogue: 0.0
+  document: 0.0
+  tool_error: 0.5
+  tool_result: 1.0
+
+state_commitment_cues:
+  - "\\bI('m| am| have| got| adopted| bought| moved| started| finished| decided| plan| will)\\b"
+  - "\\bwe (are|were|moved|bought|decided|will)\\b"
+  - "\\bmy \\w+ (is|was)\\b"
+  - "\\b(must|need to|deadline|prefer|always|never|remember|constraint)\\b"
+
+entity_patterns:
+  - "\\b[A-Z][A-Za-z]+\\b"
+  - '"[^"\\n]+"'
+  - "\\b[A-Za-z]*[A-Za-z][A-Za-z0-9]*\\d[A-Za-z0-9]*\\b"
+  - "\\b[^\\s]*(?:_|/|@|:|\\.[^\\s]*)\\b"
+
+text_patterns:
+  leading_list_index: '^\d+\.\s+'
+  leading_speaker: '^[A-Za-z][A-Za-z''-]*:\s*'
+  written_date: '\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\b(?:\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?|\s+\d{1,2})?|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)(?:\s+\d{4})?\b'
+  clock_time: '\b(?:[01]?\d|2[0-3]):[0-5]\d\b'
+  currency: '(?:[$€£]\s*\d+(?:[,.\d]*)?|\b\d+(?:[,.]\d+)*\s*(?:USD|EUR|GBP)\b)'
+  percentage: '\b\d+(?:\.\d+)?%\b'
+  number_word_with_unit: '\b(?:one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand)\b\s+(?:percent|people|persons|children|days|hours|minutes|weeks|months|years|meters|metres|kilometers|kilometres|miles|kg|gb|mb|items|times)\b'

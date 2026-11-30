@@ -30,6 +30,7 @@ from llm.model_registry import (attach_model_registry_metadata, build_model_rout
                                 load_model_registry)
 from runner.experiment_runner import run_phase1
 from scripts.analyze_adamem import write_analysis
+from agents.episodic.importance import importance_rule_metadata
 
 
 def main() -> None:
@@ -53,6 +54,7 @@ def main() -> None:
     benchmark["session_ids"] = sorted({s.metadata["source_session_id"] for s in sessions})
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
+    importance_rule_metadata(config, ROOT)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
     run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     experiments_root = Path(config["paths"]["experiments_root"])
@@ -91,7 +93,8 @@ def main() -> None:
             e = config["episodic"]
             return EpisodicAgent(routing.for_agent(strategy), embedder,
                                  e["reflection_interval_turns"], e["retrieval_weights"],
-                                 e["top_k"], answer_tokens, temperature, e.get("reflection_max_new_tokens", 120))
+                                 e["top_k"], answer_tokens, temperature, e.get("reflection_max_new_tokens", 120),
+                                 e.get("importance"), config["benchmark"]["name"])
         if strategy == "mem1":
             m = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), m,

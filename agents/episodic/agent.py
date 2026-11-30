@@ -13,6 +13,17 @@ from agents.base import GenerationRecord, MemoryAgent, RetrievalRecord, WriteRec
 from agents.prompts import query_prompt
 from llm.qwen_wrapper import LLMBackend
 from schema.task_session import Turn
+from agents.episodic.importance import (derive_obs_kind,
+                                         load_rule,
+                                         reflection_importance,
+                                         score)
+
+
+def _cosine(a: np.ndarray, b: np.ndarray) -> float:
+    a = np.asarray(a, dtype=np.float32).reshape(-1)
+    b = np.asarray(b, dtype=np.float32).reshape(-1)
+    denominator = float(np.linalg.norm(a) * np.linalg.norm(b))
+    return float(np.dot(a, b) / denominator) if denominator else 0.0
 
 
 class EpisodicAgent(MemoryAgent):
@@ -21,15 +32,42 @@ class EpisodicAgent(MemoryAgent):
     def __init__(self, llm: LLMBackend, embedder, reflection_interval_turns: int = 5,
                  retrieval_weights: Optional[dict] = None, top_k: int = 5,
                  max_new_tokens: int = 512, temperature: float = 0.0,
-                 reflection_max_new_tokens: int = 200):
+                 reflection_max_new_tokens: int = 200,
+                 importance_config: Optional[dict] = None,
+                 benchmark: Optional[str] = None):
         self.llm = llm
         self.embedder = embedder
+        self.benchmark = benchmark
         self.reflection_interval_turns = reflection_interval_turns
         self.retrieval_weights = retrieval_weights or {"recency": 0.34, "relevance": 0.33, "importance": 0.33}
         self.top_k = top_k
         self.max_new_tokens = max_new_tokens
         self.temperature = temperature
         self.reflection_max_new_tokens = reflection_max_new_tokens
+
+        importance_config = importance_config or {}
+        self.importance_mode = importance_config.get("mode", "heuristic")
+        if self.importance_mode not in {"constant", "none", "heuristic"}:
+            raise ValueError(f"unsupported Episodic importance mode {self.importance_mode!r}")
+        self.reflection_aggregation = importance_config.get("reflection", "mean_of_sources")
+        if self.reflection_aggregation not in {"mean_of_sources", "max_of_sources"}:
+            raise ValueError("reflection aggregation must be mean_of_sources or max_of_sources")
+        self.importance_rule = None
+        if self.importance_mode == "heuristic":
+            rule_path = importance_config.get("rule_file")
+            self.importance_rule = load_rule(rule_path) if rule_path else load_rule()
+
+        self.retrieval_weights = dict(self.retrieval_weights)
+        if self.importance_mode == "none":
+            recency = float(self.retrieval_weights.get("recency", 0.34))
+            relevance = float(self.retrieval_weights.get("relevance", 0.33))
+            denominator = recency + relevance
+            if denominator:
+                recency = recency / denominator
+                relevance = relevance / denominator
+            self.retrieval_weights = {"recency": recency, "relevance": relevance, "importance": 0.0}
+
+        self._importance_by_id: dict[str, float] = {}
         self.reset()
 
     def reset(self) -> None:
@@ -39,6 +77,7 @@ class EpisodicAgent(MemoryAgent):
                importance REAL, embedding BLOB, is_reflection INTEGER, source_episode_ids TEXT,
                source_turn_id TEXT)""")
         self._turn_counter = 0
+        self._importance_by_id = {}
 
     def _turns_of(self, episode_ids: list[str]) -> list[str]:
         if not episode_ids:
@@ -103,22 +142,110 @@ class EpisodicAgent(MemoryAgent):
         g = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
         return GenerationRecord(turn.turn_id, prompt, g.response, g.generation_latency_ms)
 
-    def _insert(self, episode_id, content, importance, is_reflection, source_ids, source_turn_id) -> None:
+    def _earlier_maxcos(self, embedding: np.ndarray) -> Optional[float]:
+        if self.importance_mode != "heuristic":
+            return None
+        rows = self._conn.execute(
+            "SELECT embedding FROM episodes").fetchall()
+        if not rows:
+            return None
+
+        embedder_name = getattr(self.embedder, "model_name", None)
+        if embedder_name == "hash":
+            return None
+        similarities = []
+        for (blob,) in rows:
+            prior = np.frombuffer(blob, dtype=np.float32)
+            similarities.append(_cosine(embedding, prior))
+        return max(similarities) if similarities else None
+
+    def _write_importance(self, turn: Optional[Turn], content: str,
+                          embedding: np.ndarray, is_reflection: bool,
+                          source_importances: Optional[list[float]] = None,
+                          source_ids: Optional[list[str]] = None,
+                          benchmark: Optional[str] = None) -> tuple[float, dict[str, Any]]:
+        if self.importance_mode == "constant":
+            return (6.0 if is_reflection else 5.0,
+                    {"importance_rule": "constant", "mode": "constant"})
+
+        if is_reflection:
+            values = source_importances or []
+            if not values:
+                return (6.0, {"importance_rule": "constant",
+                              "mode": self.importance_mode,
+                              "aggregation": self.reflection_aggregation,
+                              "source_ids": source_ids or []})
+            value = reflection_importance(values, self.reflection_aggregation,
+                                          self.importance_rule)
+            return (value, {"importance_rule": "heuristic_v1",
+                            "mode": self.importance_mode,
+                            "aggregation": self.reflection_aggregation,
+                            "source_ids": source_ids or [],
+                            "source_importances": values,
+                            "importance": value})
+
+        obs_kind = derive_obs_kind(content, turn, benchmark)
+        if getattr(self.embedder, "dim", None) == 384 and hasattr(self.embedder, "model"):
+            mock_embeddings = False
+        else:
+            mock_embeddings = type(self.embedder).__name__ in {"SimpleEmbedder", "MockEmbedder"}
+
+        maxcos = self._earlier_maxcos(embedding)
+        if mock_embeddings:
+            maxcos = None
+        result = score(content, obs_kind, maxcos=maxcos, rule=self.importance_rule)
+        result["mode"] = self.importance_mode
+        result["mock_embeddings"] = mock_embeddings
+        return float(result["importance"]), result
+
+    def _insert(self, episode_id, content, importance, is_reflection,
+                source_ids, source_turn_id) -> np.ndarray:
+        embedding = self.embedder.encode(content).astype(np.float32)
         self._conn.execute(
             "INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?)",
             (episode_id, self._turn_counter, content, importance,
-             self.embedder.encode(content).astype(np.float32).tobytes(), int(is_reflection),
+             embedding.tobytes(), int(is_reflection),
              ",".join(source_ids), source_turn_id))
         self._conn.commit()
+        return embedding
 
     def _store_turn(self, turn: Turn, content: str) -> tuple[list[WriteRecord], Optional[GenerationRecord]]:
         t0 = time.perf_counter()
         episode_id = f"epi_{turn.turn_id}"
-        # Phase 1: constant placeholder importance (no Importance Scorer exists yet)
-        self._insert(episode_id, content, 5.0, False, [], turn.turn_id)
+
+        if self.importance_mode == "constant":
+            importance = 5.0
+            importance_details = {"source_turn_id": turn.turn_id}
+        elif self.importance_mode == "none":
+            importance = 5.0
+            importance_details = {
+                "source_turn_id": turn.turn_id,
+                "importance_rule": "none",
+                "mode": "none",
+            }
+        else:
+            # Embedding is computed here so the heuristic receives it immediately.
+            embedding = self.embedder.encode(content).astype(np.float32)
+            importance, details = self._write_importance(
+                turn, content, embedding, False, benchmark=self.benchmark)
+            importance_details = {"source_turn_id": turn.turn_id, **details}
+            # Store directly with the already-computed embedding.
+            self._conn.execute(
+                "INSERT INTO episodes VALUES (?,?,?,?,?,?,?,?)",
+                (episode_id, self._turn_counter, content, importance,
+                 embedding.tobytes(), 0, "", turn.turn_id))
+            self._conn.commit()
+            # Skip the normal _insert to avoid encoding the same text twice.
+            embedding = None
+
+        if self.importance_mode != "heuristic":
+            embedding = self._insert(episode_id, content, importance, False, [], turn.turn_id)
+
+        self._importance_by_id[episode_id] = float(importance)
         self._turn_counter += 1
         writes = [WriteRecord(turn.turn_id, episode_id, content, "episodic",
-                              (time.perf_counter() - t0) * 1000, {"source_turn_id": turn.turn_id})]
+                              (time.perf_counter() - t0) * 1000,
+                              importance_details)]
         gen = None
         if self._turn_counter % self.reflection_interval_turns == 0:
             w, gen = self._reflect(turn)
@@ -141,13 +268,31 @@ class EpisodicAgent(MemoryAgent):
         prompt = ("Summarize the key facts (who, what, when) from these messages in 2-3 sentences:\n"
                   + "\n".join(r[1] for r in rows) + "\n\nSummary:")
         g = self.llm.generate(prompt, self.reflection_max_new_tokens, self.temperature)
+
+        source_importances = [self._importance_by_id.get(source_id, 5.0)
+                              for source_id in source_ids]
+        if self.importance_mode == "constant":
+            reflection_importance_value = 6.0
+            importance_details = {}
+        elif self.importance_mode == "none":
+            reflection_importance_value = 5.0
+            importance_details = {"mode": "none", "importance_rule": "none"}
+        else:
+            reflection_importance_value, importance_details = self._write_importance(
+                turn, g.response, np.zeros(1, dtype=np.float32), True,
+                source_importances=source_importances, source_ids=source_ids,
+                benchmark=self.benchmark)
+
         reflection_id = f"refl_{turn.turn_id}"
-        self._insert(reflection_id, g.response, 6.0, True, source_ids, None)
+        self._insert(reflection_id, g.response, reflection_importance_value,
+                     True, source_ids, None)
+        self._importance_by_id[reflection_id] = float(reflection_importance_value)
         src_turns = self._turns_of(source_ids)
         write = WriteRecord(turn.turn_id, reflection_id, g.response, "episodic",
                             (time.perf_counter() - t0) * 1000,
                             {"is_reflection": True, "reflection_id": reflection_id,
-                             "source_episode_ids": source_ids, "source_turn_ids": src_turns})
+                             "source_episode_ids": source_ids, "source_turn_ids": src_turns,
+                             **importance_details})
         return write, GenerationRecord(turn.turn_id, prompt, g.response, g.generation_latency_ms)
 
     def get_state_snapshot(self) -> dict[str, Any]:
@@ -169,3 +314,9 @@ class EpisodicAgent(MemoryAgent):
         self._conn = sqlite3.connect(str(source))
         self._turn_counter = self._conn.execute(
             "SELECT COUNT(*) FROM episodes WHERE is_reflection=0").fetchone()[0]
+        self._importance_by_id = {
+            episode_id: float(importance)
+            for episode_id, importance in self._conn.execute(
+                "SELECT episode_id, importance FROM episodes"
+            ).fetchall()
+        }
