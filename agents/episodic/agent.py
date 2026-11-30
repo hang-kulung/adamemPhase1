@@ -1,18 +1,39 @@
 """Episodic memory with reflection (SQLite episode stream, recency+relevance+importance
 retrieval, interval-triggered reflection). Ingest turns become episodes; reflections are
-synthesized every N stored turns and are retrievable like any episode."""
+synthesized every N stored turns and are retrievable like any episode.
+
+Answers and reflections come from the plain base Qwen2.5-7B with this agent's own prompts
+(agents/episodic/prompts/) in the tagged format of agents/prompting.py."""
 from __future__ import annotations
 
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 
+from agents import prompting
 from agents.base import GenerationRecord, MemoryAgent, RetrievalRecord, WriteRecord
-from agents.prompts import query_prompt
 from llm.qwen_wrapper import LLMBackend
 from schema.task_session import Turn
+
+
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+NO_MEMORIES = "(no memories found)"
+
+
+def format_memory_lines(items: list[dict[str, Any]]) -> str:
+    """"1. [epi_D1_3 | episode | turn D1_3] text" / "2. [refl_D1_5 | reflection | turns ...] text"."""
+    if not items:
+        return NO_MEMORIES
+    lines = []
+    for i in items:
+        kind = "reflection" if i["is_reflection"] else "episode"
+        turns = ", ".join(i["source_turn_ids"])
+        label = "turns" if len(i["source_turn_ids"]) > 1 else "turn"
+        lines.append(f"{i['rank']}. [{i['memory_id']} | {kind} | {label} {turns}] {i['content']}")
+    return "\n".join(lines)
 
 
 class EpisodicAgent(MemoryAgent):
@@ -20,8 +41,12 @@ class EpisodicAgent(MemoryAgent):
 
     def __init__(self, llm: LLMBackend, embedder, reflection_interval_turns: int = 5,
                  retrieval_weights: Optional[dict] = None, top_k: int = 5,
-                 max_new_tokens: int = 512, temperature: float = 0.0,
-                 reflection_max_new_tokens: int = 200):
+                 max_new_tokens: int = 128, temperature: float = 0.0,
+                 reflection_max_new_tokens: int = 200,
+                 system_prompt_file: str | Path = PROMPTS_DIR / "system.md",
+                 reflection_prompt_file: str | Path = PROMPTS_DIR / "reflection_system.md"):
+        self.system_prompt = prompting.load_prompt(system_prompt_file)
+        self.reflection_prompt = prompting.load_prompt(reflection_prompt_file)
         self.llm = llm
         self.embedder = embedder
         self.reflection_interval_turns = reflection_interval_turns
@@ -92,16 +117,16 @@ class EpisodicAgent(MemoryAgent):
                  in enumerate(scored[: self.top_k])]
         record = RetrievalRecord(turn.turn_id, turn.observation, items,
                                  (time.perf_counter() - t0) * 1000, {"weights": self.retrieval_weights})
-        return "\n".join(i["content"] for i in items), record
+        return format_memory_lines(items), record
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
-        if turn.role == "query":
-            prompt = query_prompt("Episodic memory", retrieved_context, turn.observation,
-                                  turn.metadata.get("query_instruction"))
-        else:
-            prompt = f"Episodic memory:\n{retrieved_context}\n\nObservation:\n{turn.observation}\n\nResponse:"
-        g = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
-        return GenerationRecord(turn.turn_id, prompt, g.response, g.generation_latency_ms)
+        prompt = prompting.render(self.system_prompt, [
+            ("user", prompting.user_text(turn.observation, turn.metadata.get("query_instruction"))),
+            ("memories", retrieved_context.strip() or NO_MEMORIES)])
+        g, response, diagnostics = prompting.generate_answer(
+            self.llm, prompt, self.max_new_tokens, self.temperature)
+        return GenerationRecord(turn.turn_id, prompt, response, g.generation_latency_ms,
+                                strategy_specific=diagnostics)
 
     def _insert(self, episode_id, content, importance, is_reflection, source_ids, source_turn_id) -> None:
         self._conn.execute(
@@ -122,7 +147,8 @@ class EpisodicAgent(MemoryAgent):
         gen = None
         if self._turn_counter % self.reflection_interval_turns == 0:
             w, gen = self._reflect(turn)
-            writes.append(w)
+            if w is not None:
+                writes.append(w)
         return writes, gen
 
     def observe(self, turn: Turn) -> tuple[list[WriteRecord], Optional[GenerationRecord]]:
@@ -131,24 +157,35 @@ class EpisodicAgent(MemoryAgent):
     def write(self, turn: Turn, generation: GenerationRecord) -> list[WriteRecord]:
         return self._store_turn(turn, f"{turn.observation}\n{generation.response}")[0]
 
-    def _reflect(self, turn: Turn) -> tuple[WriteRecord, GenerationRecord]:
+    def _reflect(self, turn: Turn) -> tuple[Optional[WriteRecord], GenerationRecord]:
+        """Summarize the last N episodes. The reflection is stored only when the model closed
+        its <output> tag with non-empty text; otherwise nothing is stored and the failure is
+        visible in the generation's strategy_specific (format_ok=False)."""
         t0 = time.perf_counter()
         rows = self._conn.execute(
             "SELECT episode_id, content FROM episodes WHERE is_reflection=0 "
             "ORDER BY turn_index DESC LIMIT ?", (self.reflection_interval_turns,)).fetchall()
         rows = rows[::-1]
         source_ids = [r[0] for r in rows]
-        prompt = ("Summarize the key facts (who, what, when) from these messages in 2-3 sentences:\n"
-                  + "\n".join(r[1] for r in rows) + "\n\nSummary:")
-        g = self.llm.generate(prompt, self.reflection_max_new_tokens, self.temperature)
+        prompt = prompting.render(self.reflection_prompt, [("episodes", "\n".join(r[1] for r in rows))])
+        g, response, diagnostics = prompting.generate_answer(
+            self.llm, prompt, self.reflection_max_new_tokens, self.temperature)
         reflection_id = f"refl_{turn.turn_id}"
-        self._insert(reflection_id, g.response, 6.0, True, source_ids, None)
+        diagnostics.update({"is_reflection_call": True, "reflection_id": reflection_id,
+                            "reflection_stored": diagnostics["format_ok"],
+                            "source_episode_ids": source_ids})
+        generation = GenerationRecord(turn.turn_id, prompt, response, g.generation_latency_ms,
+                                      strategy_specific=diagnostics)
+        if not diagnostics["format_ok"]:
+            return None, generation
+        text = diagnostics["parsed_output"]
+        self._insert(reflection_id, text, 6.0, True, source_ids, None)
         src_turns = self._turns_of(source_ids)
-        write = WriteRecord(turn.turn_id, reflection_id, g.response, "episodic",
+        write = WriteRecord(turn.turn_id, reflection_id, text, "episodic",
                             (time.perf_counter() - t0) * 1000,
                             {"is_reflection": True, "reflection_id": reflection_id,
                              "source_episode_ids": source_ids, "source_turn_ids": src_turns})
-        return write, GenerationRecord(turn.turn_id, prompt, g.response, g.generation_latency_ms)
+        return write, generation
 
     def get_state_snapshot(self) -> dict[str, Any]:
         n = self._conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]

@@ -1,16 +1,20 @@
 """Flat RAG: embed every stored turn, FAISS (or numpy fallback) top-k cosine retrieval.
 Memory ids are deterministic (rag_<turn_id>) and every item carries source_turn_ids so
-retrieval can be checked against gold evidence."""
+retrieval can be checked against gold evidence.
+
+Answers come from the plain base Qwen2.5-7B with the RAG system prompt
+(agents/rag/prompts/system.md) in the tagged format of agents/prompting.py."""
 from __future__ import annotations
 
 import hashlib
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 
+from agents import prompting
 from agents.base import GenerationRecord, MemoryAgent, RetrievalRecord, WriteRecord
-from agents.prompts import query_prompt
 from llm.qwen_wrapper import LLMBackend
 from schema.task_session import Turn
 
@@ -81,16 +85,30 @@ class _FlatIndex:
         return [(self._ids[i], float(sims[i])) for i in np.argsort(-sims)[:top_k]]
 
 
+SYSTEM_PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "system.md"
+NO_MEMORIES = "(no memories found)"
+
+
+def format_memory_lines(items: list[dict[str, Any]]) -> str:
+    """One numbered line per retrieved memory: "1. [rag_D1_3 | turn D1_3] text"."""
+    if not items:
+        return NO_MEMORIES
+    return "\n".join(f"{i['rank']}. [{i['memory_id']} | turn {', '.join(i['source_turn_ids'])}] {i['content']}"
+                     for i in items)
+
+
 class RAGAgent(MemoryAgent):
     strategy_name = "rag"
 
     def __init__(self, llm: LLMBackend, embedder, top_k: int = 5,
-                 max_new_tokens: int = 512, temperature: float = 0.0):
+                 max_new_tokens: int = 128, temperature: float = 0.0,
+                 system_prompt_file: str | Path = SYSTEM_PROMPT_FILE):
         self.llm = llm
         self.embedder = embedder
         self.top_k = top_k
         self.max_new_tokens = max_new_tokens
         self.temperature = temperature
+        self.system_prompt = prompting.load_prompt(system_prompt_file)
         self.reset()
 
     def reset(self) -> None:
@@ -106,16 +124,16 @@ class RAGAgent(MemoryAgent):
         record = RetrievalRecord(turn.turn_id, turn.observation, items,
                                  (time.perf_counter() - t0) * 1000,
                                  {"similarity": "cosine", "index_backend": "faiss" if self._index._use_faiss else "numpy"})
-        return "\n".join(i["content"] for i in items), record
+        return format_memory_lines(items), record
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
-        if turn.role == "query":
-            prompt = query_prompt("Memories", retrieved_context, turn.observation,
-                                  turn.metadata.get("query_instruction"))
-        else:
-            prompt = f"Context:\n{retrieved_context}\n\nObservation:\n{turn.observation}\n\nResponse:"
-        g = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
-        return GenerationRecord(turn.turn_id, prompt, g.response, g.generation_latency_ms)
+        prompt = prompting.render(self.system_prompt, [
+            ("user", prompting.user_text(turn.observation, turn.metadata.get("query_instruction"))),
+            ("memories", retrieved_context.strip() or NO_MEMORIES)])
+        g, response, diagnostics = prompting.generate_answer(
+            self.llm, prompt, self.max_new_tokens, self.temperature)
+        return GenerationRecord(turn.turn_id, prompt, response, g.generation_latency_ms,
+                                strategy_specific=diagnostics)
 
     def _store_memory(self, turn: Turn, content: str) -> WriteRecord:
         t0 = time.perf_counter()

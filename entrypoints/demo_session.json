@@ -1,0 +1,22 @@
+{
+  "session_id": "demo_s1",
+  "benchmark": "demo",
+  "task_type": "factual_recall",
+  "reward_type": "dense",
+  "turns": [
+    {"turn_id": "D1_1", "role": "ingest", "observation": "Maria: Hi Tom! I finally moved to Porto last month."},
+    {"turn_id": "D1_2", "role": "ingest", "observation": "Tom: Congratulations! What made you choose Porto?"},
+    {"turn_id": "D1_3", "role": "ingest", "observation": "Maria: My new job is at a bakery near the river. I start work at 6 am every day."},
+    {"turn_id": "D1_4", "role": "ingest", "observation": "Tom: That is early. I am still at the bike shop, but I got a new dog called Pepper."},
+    {"turn_id": "D1_5", "role": "ingest", "observation": "Maria: Pepper is a lovely name! My sister Ana visits me in July."},
+    {"turn_id": "D1_6", "role": "ingest", "observation": "Tom: Say hello to Ana from me. Are you two going anywhere?"},
+    {"turn_id": "D1_7", "role": "ingest", "observation": "Maria: We plan a weekend trip to Lisbon."},
+    {"turn_id": "D1_8", "role": "ingest", "observation": "Tom: Have fun, and send me photos of the bakery!"},
+    {"turn_id": "q0000", "task_id": "demo_q0", "role": "query", "observation": "What is the name of Tom's dog?",
+     "expected_answer": "Pepper", "ground_truth_evidence_turn_ids": ["D1_4"]},
+    {"turn_id": "q0001", "task_id": "demo_q1", "role": "query", "observation": "Which city did Maria move to?",
+     "expected_answer": "Porto", "ground_truth_evidence_turn_ids": ["D1_1"]},
+    {"turn_id": "q0002", "task_id": "demo_q2", "role": "query", "observation": "Who visits Maria in July?",
+     "expected_answer": "Ana", "ground_truth_evidence_turn_ids": ["D1_5"]}
+  ]
+}

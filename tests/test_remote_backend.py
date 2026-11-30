@@ -85,6 +85,9 @@ def test_auth_and_errors(server):
         RemoteQwenBackend(SPEC, client(url, token="wrong"))
     assert client(url, token="wrong").health() == {"status": "ok", "auth": "token required for details"}
     assert client(url).health()["status"] == "ok"
+    with pytest.raises(RemoteBackendError, match="409"):   # nothing loaded: never loads implicitly
+        client(url).request("POST", "/generate", {"model": SPEC, "prompt": "x", "max_new_tokens": 1})
+    RemoteQwenBackend(SPEC, client(url))
     with pytest.raises(RemoteBackendError, match="400"):
         client(url).request("POST", "/generate", {"model": SPEC})
     with pytest.raises(RemoteBackendError, match="400"):
@@ -142,3 +145,38 @@ def test_dotenv_and_config_dispatch(server, tmp_path, monkeypatch):
     assert isinstance(build_embedder({"model": "BAAI/bge-small-en-v1.5", "backend": "remote"}), RemoteEmbedder)
     # --mock rewrites embedding.model to "hash"; that must still win over backend: remote.
     assert isinstance(build_embedder({"model": "hash", "backend": "remote"}), SimpleEmbedder)
+
+
+ADAPTER_SPEC = {**SPEC, "name": "mem1_ft", "adapter_path": "weights/best_adapter",
+                "adapter_sha256": "ab" * 32, "prompt_format": "raw"}
+BASE_SPEC = {**SPEC, "name": "base", "prompt_format": "raw"}
+
+
+def test_requests_for_another_model_are_refused_not_switched(server):
+    url, loads = server
+    RemoteQwenBackend(BASE_SPEC, client(url))
+    with pytest.raises(RemoteBackendError, match="409"):
+        client(url).request("POST", "/generate", {"model": ADAPTER_SPEC, "prompt": "x", "max_new_tokens": 1})
+    with pytest.raises(RemoteBackendError, match="409"):
+        client(url).request("POST", "/hidden_state", {"model": ADAPTER_SPEC, "prompt": "x", "response": "y"})
+    assert [s["name"] for s in loads] == ["base"]
+
+
+def test_validation_without_switch_and_explicit_switch(server):
+    from llm.model_spec import ModelMismatchError
+    url, loads = server
+    RemoteQwenBackend(BASE_SPEC, client(url))
+    with pytest.raises(ModelMismatchError, match="switch models first"):
+        RemoteQwenBackend(ADAPTER_SPEC, client(url), switch=False)
+    attached = RemoteQwenBackend(BASE_SPEC, client(url), switch=False)   # right model: attaches, no reload
+    assert len(loads) == 1 and attached.generate("p<output>", 4, 0.0, stop=["</output>"]).response.endswith("</output>")
+    RemoteQwenBackend(ADAPTER_SPEC, client(url), switch=True)            # explicit switch reloads
+    assert [s["name"] for s in loads] == ["base", "mem1_ft"]
+    health = client(url).health()
+    assert health["loaded_model"]["adapter_sha256"] == "ab" * 32 and "mem1_ft" in health["loaded_model_description"]
+
+
+def test_adapter_spec_needs_hash():
+    from llm.model_spec import normalize_model_spec
+    with pytest.raises(ValueError, match="adapter_sha256"):
+        normalize_model_spec({**SPEC, "adapter_path": "weights/best_adapter"})

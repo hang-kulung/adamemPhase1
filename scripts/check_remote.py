@@ -1,8 +1,9 @@
 #!/usr/bin/env python
 """Verify the local harness can use the remote Qwen processor configured in .env.
 
-    python scripts/check_remote.py                                   # model from the LoCoMo remote config
-    python scripts/check_remote.py --config configs/<remote>.yaml
+    python scripts/check_remote.py                     # the agent model the server already holds
+    python scripts/check_remote.py --model qwen25_7b_base   # a model from configs/agent_models.yaml
+    python scripts/check_remote.py --config configs/<remote>.yaml   # legacy benchmark config spec
 
 Checks, in order: /health reachability over Tailscale and auth; model load with the
 config's exact spec; a deterministic greedy generation (run twice, must match);
@@ -23,6 +24,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from llm.agent_models import load_agent_models, model_spec
+from llm.model_spec import describe, same_model
 from llm.remote_backend import RemoteClient, RemoteEmbedder, RemoteQwenBackend, model_spec_from_config
 
 
@@ -33,12 +36,9 @@ def step(name: str):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/phase1_locomo_remote_sample.yaml")
+    ap.add_argument("--config", help="legacy: take the model spec from a benchmark config")
+    ap.add_argument("--model", help="model key from configs/agent_models.yaml (switches the server to it)")
     args = ap.parse_args()
-    config = yaml.safe_load(open(ROOT / args.config))
-    if config["model"].get("generation_backend") != "remote":
-        raise SystemExit(f"{args.config} does not use generation_backend: remote")
-
     client = RemoteClient()
     t = step(f"health at {client.url}")
     health = client.health()
@@ -48,8 +48,25 @@ def main() -> None:
     print(f"        ok in {time.perf_counter() - t:.2f}s: gpu={rt.get('gpu')} torch={rt.get('torch')} "
           f"transformers={rt.get('transformers')} loaded={health.get('loaded_model')}")
 
-    spec = model_spec_from_config(config["model"])
-    t = step(f"load {spec}")
+    agent_models = load_agent_models()
+    if args.config:
+        config = yaml.safe_load(open(ROOT / args.config))
+        if config["model"].get("generation_backend") != "remote":
+            raise SystemExit(f"{args.config} does not use generation_backend: remote")
+        spec = model_spec_from_config(config["model"])
+        emb_cfg = config["embedding"]
+    elif args.model:
+        spec = model_spec(agent_models, args.model)
+    else:   # whichever agent model is loaded; never switch implicitly
+        loaded = health.get("loaded_model")
+        spec = next((model_spec(agent_models, key) for key in agent_models["models"]
+                     if same_model(loaded, model_spec(agent_models, key))), None)
+        if spec is None:
+            raise SystemExit(f"the server holds {describe(loaded)}, not an agent model; "
+                             "pass --model mem1_qwen25_7b_lora or --model qwen25_7b_base")
+    if not args.config:
+        emb_cfg = agent_models["embedding"]
+    t = step(f"load {describe(spec)}")
     llm = RemoteQwenBackend(spec, client)
     print(f"        ok in {time.perf_counter() - t:.1f}s: hidden_dim={llm.hidden_dim}")
 
@@ -69,7 +86,6 @@ def main() -> None:
         raise SystemExit(f"bad hidden state: shape={hs.shape} finite={np.isfinite(hs).all()}")
     print(f"        ok: shape={hs.shape} norm={np.linalg.norm(hs):.2f}")
 
-    emb_cfg = config["embedding"]
     if emb_cfg.get("backend") == "remote":
         t = step(f"embedder {emb_cfg['model']}")
         emb = RemoteEmbedder(emb_cfg["model"], client)

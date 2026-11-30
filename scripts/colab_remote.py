@@ -42,13 +42,18 @@ from llm.remote_backend import RemoteBackendError, RemoteClient, load_dotenv
 
 ENV_PATH = ROOT / ".env"
 NOTEBOOK = ROOT / "remote" / "Qwen_Processor_HF.ipynb"
-UPLOADS = ["llm/__init__.py", "llm/qwen_wrapper.py", "remote/__init__.py", "remote/qwen_server.py"]
+# Code + config the server needs, plus the fine-tuned MEM1 adapter (weights/best_adapter, ~170 MB,
+# uploaded once per VM). The base model is downloaded on the VM by the notebook.
+ADAPTER_DIR = "weights/best_adapter"
+UPLOADS = ["llm/__init__.py", "llm/qwen_wrapper.py", "llm/model_spec.py", "llm/agent_models.py",
+           "remote/__init__.py", "remote/qwen_server.py", "configs/agent_models.yaml"] + sorted(
+    str(f.relative_to(ROOT)) for f in (ROOT / ADAPTER_DIR).glob("*") if f.is_file())
 REMOTE_REPO = "/content/adamem"
 RUNS_DIR = Path(os.environ.get("ADAMEM_RUNS_DIR") or ROOT / "remote" / "runs")  # executed notebooks + state (gitignored)
 STATE_PATH = RUNS_DIR / "session.json"
 WATCHDOG_LOG = RUNS_DIR / "watchdog.log"
 FORWARDED = ["TAILSCALE_AUTH_KEY", "ADAMEM_REMOTE_TOKEN", "ADAMEM_REMOTE_PORT", "ADAMEM_TAILSCALE_HOSTNAME",
-             "ADAMEM_PRELOAD_SPEC", "ADAMEM_PRELOAD_EMBEDDER", "ADAMEM_SELF_TEST", "ADAMEM_DEADLINE_EPOCH"]
+             "ADAMEM_PRELOAD_MODEL", "ADAMEM_PRELOAD_SPEC", "ADAMEM_PRELOAD_EMBEDDER", "ADAMEM_SELF_TEST", "ADAMEM_DEADLINE_EPOCH"]
 
 
 # --- small helpers -----------------------------------------------------------

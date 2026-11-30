@@ -1,10 +1,11 @@
-"""Config-driven parser and formatter for the MEM1 v1.1 contract.
+"""Config-driven renderer and parser for the MEM1 contract (v1.2, SFT training layout).
 
 This module does not call a model or execute tools. Tag names, input order,
 allowed output sections, and validation rules are read from the YAML contract.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -35,6 +36,11 @@ class ParsedContinuation:
     malformed: bool
     state_values: list[str]
     alternative_values: dict[str, list[str]]
+
+
+def compact_json(value: Any) -> str:
+    """JSON exactly as in the SFT data: compact separators, non-ASCII kept as-is."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def _require(condition: bool, message: str) -> None:
@@ -91,6 +97,16 @@ def _validate_contract(data: Any) -> dict[str, Any]:
     _require(all(isinstance(k, str) and isinstance(v, str) for k, v in profiles.items()),
              "prompt_profiles must map profile names to prompt file paths")
 
+    system = data.get("system_prompt")
+    _require(isinstance(system, dict) and isinstance(system.get("file"), str)
+             and isinstance(system.get("sha256"), str), "system_prompt needs file and sha256")
+    layout = data.get("layout")
+    _require(isinstance(layout, dict) and all(isinstance(layout.get(k), str) for k in
+             ("system_tag", "block_template", "block_separator", "previous_tool_call_prefix")),
+             "layout needs system_tag, block_template, block_separator, previous_tool_call_prefix")
+    _require(sum(bool(tag.get("follows_tool_call")) for tag in input_tags) <= 1,
+             "at most one input tag may follow the re-sent tool call")
+
     for section in ("ingest", "query", "generation", "validator", "tool_result_schema",
                     "tool_result_block"):
         _require(isinstance(data.get(section), dict), f"{section} must be a mapping")
@@ -112,7 +128,9 @@ def _validate_json_shape(value: Any, schema: Mapping[str, Any], label: str) -> O
         if not valid:
             return f"{label} must be a JSON {expected_type}"
     if isinstance(value, dict):
-        for key in schema.get("required", []):
+        required = schema.get("required", [])
+        # A property may mark itself optional with `required: false`; only a list names fields.
+        for key in (required if isinstance(required, list) else []):
             if key not in value:
                 return f"{label} is missing required field {key!r}"
         for key, sub_schema in schema.get("properties", {}).items():
@@ -124,7 +142,7 @@ def _validate_json_shape(value: Any, schema: Mapping[str, Any], label: str) -> O
 
 
 class Mem1Contract:
-    """Loaded contract plus input builders and output validator."""
+    """Loaded contract plus the prompt renderer and output validator."""
 
     def __init__(self, data: dict[str, Any], contract_path: Path,
                  prompts_dir: Optional[Path] = None):
@@ -132,6 +150,7 @@ class Mem1Contract:
         self.path = Path(contract_path)
         self.prompts_dir = (Path(prompts_dir) if prompts_dir is not None
                             else self.path.parent.parent / "agents" / "mem1" / "prompts")
+        self._system_prompt: Optional[str] = None
 
     @classmethod
     def load(cls, path: str | Path, prompts_dir: str | Path | None = None) -> "Mem1Contract":
@@ -148,10 +167,32 @@ class Mem1Contract:
         return self.data["output_tags"]["state_tag"]
 
     @property
+    def tool_call_tag(self) -> str:
+        return self.data["output_tags"]["tool_call_tag"]
+
+    @property
     def alternatives(self) -> list[str]:
         return list(self.data["output_tags"].get(
             "exactly_one_of", self.data["output_tags"]["alternatives"]))
 
+    # --- system prompt -------------------------------------------------------
+    def system_prompt(self) -> str:
+        """The SFT system prompt, verified against the SHA-256 recorded in the contract."""
+        if self._system_prompt is None:
+            spec = self.data["system_prompt"]
+            path = self.prompts_dir / spec["file"]
+            try:
+                text = path.read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                raise ContractError(f"could not read system prompt {path}: {exc}") from exc
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            if digest != spec["sha256"]:
+                raise ContractError(f"system prompt {path} changed: sha256 {digest} != {spec['sha256']} "
+                                    "(it must stay identical to the SFT training prompt)")
+            self._system_prompt = text
+        return self._system_prompt
+
+    # --- rendering -------------------------------------------------------------
     def _input_value(self, tag: Mapping[str, Any], values: Mapping[str, Any], mode: str | None) -> Any:
         source = tag["source"]
         if source in values:
@@ -181,16 +222,27 @@ class Mem1Contract:
                 error = _validate_json_shape(value, schema, f"source {tag['source']!r}")
                 if error:
                     raise ContractError(error)
-            return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            return compact_json(value)
         if not isinstance(value, str):
             raise ContractError(f"source {tag['source']!r} for <{tag['name']}> must be text")
         return value
 
-    def build_input(self, values: Mapping[str, Any], *, mode: str | None = None) -> str:
-        """Render ordered input sections using source names declared in the YAML."""
+    def block(self, tag: str, content: str) -> str:
+        return self.data["layout"]["block_template"].format(tag=tag, content=content)
+
+    def render(self, values: Mapping[str, Any], *, mode: str,
+               previous_tool_call: Optional[str] = None) -> str:
+        """Render the complete model input (system block included) in the SFT layout.
+
+        `previous_tool_call` is the exact <tool_call>...</tool_call> text that produced the
+        tool result(s) in `values`; it is placed between <IS> and the first <tool_result>.
+        """
         if not isinstance(values, Mapping):
             raise ContractError("input values must be a mapping")
-        sections: list[str] = []
+        layout = self.data["layout"]
+        separator = layout["block_separator"]
+        head = [self.block(layout["system_tag"], self.system_prompt())]
+        tail: list[str] = []
         for tag in self.data["input_tags"]:
             value = self._input_value(tag, values, mode)
             if tag["repeatable"]:
@@ -201,17 +253,25 @@ class Mem1Contract:
                 items = [] if value is None else [value]
                 if tag["required"] and not items:
                     raise ContractError(f"required input <{tag['name']}> is empty")
-            for item in items:
-                sections.append(f"<{tag['name']}>{self._render_value(tag, item)}</{tag['name']}>")
-        return "\n".join(sections)
+            target = tail if tag.get("follows_tool_call") else head
+            target.extend(self.block(tag["name"], self._render_value(tag, item)) for item in items)
+        text = separator.join(head)
+        if tail:
+            text += separator
+            if previous_tool_call:
+                text += layout["previous_tool_call_prefix"] + previous_tool_call + separator
+            text += separator.join(tail)
+        elif previous_tool_call:
+            raise ContractError("a previous tool call needs at least one tool result")
+        return text
 
-    def build_ingest_input(self, values: Mapping[str, Any]) -> str:
-        """Build an ingest body. Caller supplies benchmark-mapped source values."""
-        return self.build_input(values, mode="ingest")
+    def tool_call_text(self, name: str, arguments: Mapping[str, Any]) -> str:
+        """A host-written tool call in the model's own format: <tool_call>{compact json}</tool_call>."""
+        tag = self.tool_call_tag
+        return f"<{tag}>{compact_json({'name': name, 'arguments': dict(arguments)})}</{tag}>"
 
-    def build_query_input(self, values: Mapping[str, Any]) -> str:
-        """Build a query body. Caller supplies the user query and current state."""
-        return self.build_input(values, mode="query")
+    def observation_tool(self) -> dict[str, Any]:
+        return dict(self.data["ingest"]["observation_tool"])
 
     def ingest_user_text(self) -> str:
         relative = self.data["ingest"].get("user_text_file")
@@ -225,27 +285,6 @@ class Mem1Contract:
         if not text:
             raise ContractError(f"ingest text file is empty: {path}")
         return text
-
-    def observation_slot(self, benchmark: Optional[str], metadata: Mapping[str, Any]) -> str:
-        """Select an observation input slot using the contract's benchmark map."""
-        slots = self.data["ingest"].get("observation_slots", {})
-        if benchmark not in slots:
-            raise ContractError(f"no observation slot configured for benchmark {benchmark!r}")
-        selection = slots[benchmark]
-        if isinstance(selection, str):
-            slot = selection
-        elif isinstance(selection, dict):
-            selector = selection.get("selector") or {}
-            if selector and metadata.get(selector.get("metadata_field")) == selector.get("equals"):
-                slot = selector.get("slot")
-            else:
-                slot = selection.get("default")
-        else:
-            raise ContractError(f"invalid observation slot config for benchmark {benchmark!r}")
-        valid_names = {item["name"] for item in self.data["input_tags"]}
-        if slot not in valid_names:
-            raise ContractError(f"observation slot {slot!r} is not a configured input tag")
-        return slot
 
     def input_tag(self, name: str) -> dict[str, Any]:
         """Return the input-tag definition for a configured tag name."""
@@ -270,23 +309,6 @@ class Mem1Contract:
                  error_field: (self.data["ingest"].get("is_error_default", False)
                                if is_error is None else is_error)}
         return value
-
-    def build_messages(self, profile: str, input_body: str) -> list[dict[str, str]]:
-        """Build chat messages; both profiles share an identical contract input body."""
-        try:
-            relative = self.data["prompt_profiles"][profile]
-        except KeyError as exc:
-            raise ContractError(f"unknown prompt profile {profile!r}") from exc
-        path = self.prompts_dir / relative
-        try:
-            preamble = path.read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            raise ContractError(f"could not read prompt profile {path}: {exc}") from exc
-        messages = []
-        if preamble:
-            messages.append({"role": "system", "content": preamble})
-        messages.append({"role": "user", "content": input_body})
-        return messages
 
     def parse_continuation(self, continuation: str) -> ParsedContinuation:
         """Parse XML-like top-level and nested tag spans without assuming tag names."""

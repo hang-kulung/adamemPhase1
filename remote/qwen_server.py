@@ -8,16 +8,20 @@ sentence-transformers) is whatever the GPU host provides.
 
 Endpoints (all JSON, all except /health require `Authorization: Bearer <token>`):
     GET  /health          server, GPU, and loaded-model info (token optional)
-    POST /load            {"model": spec} -> {"hidden_dim", ...}; loads on demand
-    POST /generate        {"model", "prompt", "max_new_tokens", "temperature"}
+    POST /load            {"model": spec} -> {"hidden_dim", ...}; the ONLY way to switch models
+    POST /generate        {"model", "prompt", "max_new_tokens", "temperature", "stop"}
     POST /hidden_state    {"model", "prompt", "response", "layer_index"}
+    (/generate and /hidden_state answer 409 if `model` is not the loaded model; they never
+     load or switch on their own, so a run can never silently use the wrong model.)
     POST /load_embedder   {"model_name"} -> {"dim"}
     POST /embed           {"model_name", "text"} -> normalized float32 vector
 
-`spec` = {hf_name, device, dtype, quantization, attn_implementation}, i.e. exactly
-the QwenBackend constructor arguments taken from the client's frozen config.
-Only one LLM is resident at a time (a T4 cannot hold two 7B models); requesting a
-different spec evicts the previous one. All model calls are serialized by a lock.
+`spec` = llm.model_spec.SPEC_KEYS: name, hf_name, device, dtype, quantization,
+attn_implementation, adapter_path (LoRA folder, relative to the repo root on this machine),
+adapter_sha256 (verified after loading) and prompt_format ("raw" for the Phase 1 agents).
+Only one LLM is resident at a time (a T4 cannot hold two 7B models); /load with a
+different spec evicts the previous one and reloads from the local disk cache.
+All model calls are serialized by a lock.
 
     ADAMEM_REMOTE_TOKEN=... python remote/qwen_server.py --host 127.0.0.1 --port 8765
 """
@@ -43,7 +47,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-SPEC_KEYS = ("hf_name", "device", "dtype", "quantization", "attn_implementation")
+from llm.model_spec import ModelMismatchError, describe, normalize_model_spec, same_model  # noqa: E402
 
 
 def _encode_vector(vec: np.ndarray) -> dict[str, Any]:
@@ -54,9 +58,14 @@ def _encode_vector(vec: np.ndarray) -> dict[str, Any]:
 
 def _default_llm_factory(spec: dict[str, Any]):
     from llm.qwen_wrapper import QwenBackend
+    adapter = spec.get("adapter_path")
+    if adapter and not Path(adapter).is_absolute():
+        adapter = str(ROOT / adapter)
     return QwenBackend(model_name=spec["hf_name"], device=spec["device"], dtype=spec["dtype"],
                        quantization=spec["quantization"],
-                       attn_implementation=spec.get("attn_implementation"))
+                       attn_implementation=spec.get("attn_implementation"),
+                       adapter_path=adapter, adapter_sha256=spec.get("adapter_sha256"),
+                       prompt_format=spec.get("prompt_format", "chat"))
 
 
 def _default_embedder_factory(model_name: str):
@@ -124,32 +133,36 @@ class ModelHost:
 
     @staticmethod
     def normalize_spec(spec: Any) -> dict[str, Any]:
-        if not isinstance(spec, dict) or not spec.get("hf_name"):
-            raise ValueError("request needs a 'model' mapping with at least 'hf_name'")
-        out = {"hf_name": str(spec["hf_name"]), "device": spec.get("device", "cuda"),
-               "dtype": spec.get("dtype", "float16"), "quantization": spec.get("quantization", "none"),
-               "attn_implementation": spec.get("attn_implementation", "sdpa")}
-        unknown = set(spec) - set(SPEC_KEYS)
-        if unknown:
-            raise ValueError(f"unknown model spec keys: {sorted(unknown)}")
-        return out
+        return normalize_model_spec(spec)
 
-    def llm(self, spec: dict[str, Any]):
-        """Caller must hold self.lock."""
+    def load(self, spec: dict[str, Any]):
+        """Make `spec` the resident model (evicting any other). Caller must hold self.lock."""
         spec = self.normalize_spec(spec)
         key = json.dumps(spec, sort_keys=True)
         if key != self._llm_key:
             if self._llm is not None:
-                print(f"[server] evicting {self._llm_spec}", flush=True)
+                print(f"[server] evicting {describe(self._llm_spec)}", flush=True)
                 self._llm = None
                 self._llm_key = None
+                self._llm_spec = None
                 _free_accelerator_memory()
-            print(f"[server] loading {spec}", flush=True)
+            print(f"[server] loading {describe(spec)}", flush=True)
             t0 = time.perf_counter()
             self._llm = self.llm_factory(spec)
             self._llm_key, self._llm_spec = key, spec
             print(f"[server] loaded in {time.perf_counter() - t0:.1f}s", flush=True)
         return self._llm
+
+    def require(self, spec: dict[str, Any]):
+        """Return the resident model if it is `spec`; never loads. Caller must hold self.lock."""
+        spec = self.normalize_spec(spec)
+        if self._llm is None or not same_model(spec, self._llm_spec):
+            raise ModelMismatchError(f"requested {describe(spec)} but the server has "
+                                     f"{describe(self._llm_spec)}; POST /load to switch")
+        return self._llm
+
+    # Backwards-compatible name used by --preload.
+    llm = load
 
     def embedder(self, model_name: str):
         """Caller must hold self.lock."""
@@ -163,6 +176,7 @@ class ModelHost:
     def status(self) -> dict[str, Any]:
         return {"status": "ok", "uptime_s": round(time.time() - self.started, 1),
                 "requests_served": self.requests_served, "loaded_model": self._llm_spec,
+                "loaded_model_description": describe(self._llm_spec),
                 "hidden_dim": getattr(self._llm, "hidden_dim", None),
                 "loaded_embedders": sorted(self._embedders), "busy": self.lock.locked(),
                 "runtime": _runtime_info()}
@@ -172,16 +186,17 @@ class ModelHost:
         with self.lock:
             self.requests_served += 1
             if path == "/load":
-                llm = self.llm(body.get("model"))
+                llm = self.load(body.get("model"))
                 return {"hidden_dim": int(llm.hidden_dim), "model": self._llm_spec,
                         "runtime": _runtime_info()}
             if path == "/generate":
-                llm = self.llm(body.get("model"))
+                llm = self.require(body.get("model"))
                 res = llm.generate(body["prompt"], int(body["max_new_tokens"]),
-                                   float(body.get("temperature", 0.0)))
-                return {"response": res.response, "generation_latency_ms": res.generation_latency_ms}
+                                   float(body.get("temperature", 0.0)), stop=body.get("stop") or None)
+                return {"response": res.response, "generation_latency_ms": res.generation_latency_ms,
+                        "prompt_tokens": res.prompt_tokens, "completion_tokens": res.completion_tokens}
             if path == "/hidden_state":
-                llm = self.llm(body.get("model"))
+                llm = self.require(body.get("model"))
                 res = llm.extract_hidden_state(body["prompt"], body["response"],
                                                int(body.get("layer_index", -1)))
                 return {**_encode_vector(res.vector), "extraction_latency_ms": res.extraction_latency_ms,
@@ -230,6 +245,8 @@ def make_handler(host: ModelHost, token: str):
                 if not isinstance(body, dict):
                     raise ValueError("request body must be a JSON object")
                 self._send(200, host.handle(self.path, body))
+            except ModelMismatchError as exc:
+                self._send(409, {"error": str(exc)})
             except KeyError as exc:
                 code = 404 if str(exc).strip("'") == self.path else 400
                 self._send(code, {"error": f"missing field or unknown path: {exc}"})

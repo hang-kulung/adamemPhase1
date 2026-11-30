@@ -42,10 +42,11 @@ def test_strict_cases():
 
 
 class _Biased(MockBackend):
-    def generate(self, prompt, max_new_tokens, temperature):
-        r = super().generate(prompt, max_new_tokens, temperature)
-        if prompt.startswith("Answer the question") and "Memories:" in prompt and "42" in prompt.split("Question:")[0]:
-            r.response = "42"
+    def generate(self, prompt, max_new_tokens, temperature, stop=None):
+        r = super().generate(prompt, max_new_tokens, temperature, stop)
+        # RAG prompt: its system example cites rag_ ids; the last <memories> block is the real one.
+        if isinstance(prompt, str) and "[rag_" in prompt and "42" in prompt.rsplit("<memories>", 1)[-1]:
+            r.response = "42</output>"
         return r
 
 
