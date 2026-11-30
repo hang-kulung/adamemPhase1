@@ -1,0 +1,64 @@
+experiment:
+  name: phase4_ama_importance_heuristic
+  version: phase4_mock
+model:
+  hf_name: Qwen/Qwen2.5-0.5B-Instruct
+  backbone: Qwen2.5-0.5B-Instruct
+  generation_backend: mock
+  device: cpu
+  dtype: float32
+  quantization: none
+  temperature: 0.0
+  max_new_tokens: 48
+strategies: [rag, episodic, mem1]
+embedding:
+  model: hash
+  dim: 384
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 120
+  importance:
+    mode: heuristic
+    reflection: mean_of_sources
+    rule_file: configs/episodic_importance_heuristic_v1.yaml
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: base
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: ama_bench
+  data_path: benchmarks/ama_bench/data/test/open_end_qa_set.jsonl
+  domains: [TEXT2SQL, WEB]
+  max_total_tokens: 32768
+  num_episodes: 1
+  question_types: [A, B, C, D]
+  window_seed: 1337
+  session_ids: null
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+  success_f1: 0.5
+  judge:
+    enabled: false
+    kind: none
+    config: null
+pilot:
+  seeds: [1337]
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs
+versions:
+  prompt_version: prompt_v2_ama
+  evaluation_version: ama_proxy_v1
+  labeling_version: label_v2

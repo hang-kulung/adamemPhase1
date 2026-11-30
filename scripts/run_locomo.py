@@ -22,6 +22,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from agents.episodic.importance import importance_rule_metadata
+
 from agents.episodic.agent import EpisodicAgent
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
@@ -60,6 +62,7 @@ def main() -> None:
         config["benchmark"]["num_windows"] = args.num_windows
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
+    importance_rule_metadata(config, ROOT)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
     run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     if baseline_root and run_dir == baseline_root:
@@ -115,7 +118,8 @@ def main() -> None:
             e = config["episodic"]
             return EpisodicAgent(routing.for_agent(strategy), embedder, e["reflection_interval_turns"],
                                  e["retrieval_weights"], e["top_k"],
-                                 answer_tokens, temp, e.get("reflection_max_new_tokens", 200))
+                                 answer_tokens, temp, e.get("reflection_max_new_tokens", 200),
+                                 e.get("importance"), config["benchmark"]["name"])
         if strategy == "mem1":
             c = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), c,
