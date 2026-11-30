@@ -193,7 +193,9 @@ On first use, `up` does the following:
 1. Creates the T4 VM.
 2. Uploads the server code (`llm/qwen_wrapper.py`, `llm/model_spec.py`, `llm/agent_models.py`,
    `remote/qwen_server.py`), `configs/agent_models.yaml`, the LoRA adapter folder
-   `weights/best_adapter/` (about 170 MB), and a short-lived `remote.env` holding the secrets.
+   `weights/best_adapter/` (about 170 MB; files over 32 MB go up in parts that are joined and
+   SHA-256-checked on the VM, because Colab rejects large single uploads), and a short-lived
+   `remote.env` holding the secrets.
    The notebook deletes `remote.env` after reading it.
 3. Runs `remote/Qwen_Processor_HF.ipynb` on the VM. The notebook installs Tailscale, joins the
    tailnet, installs `peft==0.22.0` and bitsandbytes, downloads base `Qwen/Qwen2.5-7B`, starts the
@@ -248,6 +250,23 @@ rag.run(session_file="my_session.json")
 - Results go to `outputs/agent_<strategy>[__mock]__<timestamp>/`, in the same `raw/` layout as
   benchmark runs, plus `run_info.json`.
 - Run the agents grouped by model to avoid reloads: MEM1 first, then RAG and Episodic.
+
+**Interactive inference** (talk to one agent's model yourself):
+
+```bash
+python scripts/infer_mem1.py [--show-prompt] [--switch-model]   # you type <IS>, <context> JSON, <user>
+python scripts/infer_rag.py  [--memories-file notes.txt]         # you type memories, then questions
+python scripts/infer_episodic.py                                 # same, with reflections every 5 memories
+```
+
+- `infer_mem1.py` builds the prompt with the MEM1 agent's own renderer (SFT system prompt and
+  layout, `<tools>` = `{"tools":[]}`) and prints the model's raw reply (`<IS>…</IS><output>…</output>`).
+  Press Enter to keep the value shown in brackets; the `<IS>` default is the previous reply's state.
+  For one turn without prompts: `--is "…" --context '{…}' --user "…"`.
+- `infer_rag.py` / `infer_episodic.py` store each memory exactly as an ingest turn, then answer
+  each question with the agent's retrieval and prompt, and print the raw `<output>…</output>`.
+  `+ text` adds a memory while asking.
+- All three check the Colab model like the entry points and accept `--mock`.
 
 **Benchmarks.** The benchmark runners below still use their existing configs (model registry,
 Qwen2.5-7B-Instruct). Connecting them to the per-agent models is the next stage.
