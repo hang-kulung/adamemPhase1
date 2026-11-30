@@ -1,5 +1,24 @@
-contract_version: v1.1
-supersedes: v1.0
+# MEM1 agent contract, v1.2.
+# Rendering follows the SFT training data byte-for-byte (SFT_training_results: mem1_data.py,
+# mem1_runtime.py, input/{train,val}.jsonl). Verified by scripts/checks/check_mem1_render_vs_sft.py.
+contract_version: v1.2
+supersedes: v1.1
+
+# The system prompt is the SFT SYSTEM_PROMPT, unchanged. The loader refuses to run if the
+# file's stripped text no longer has this SHA-256.
+system_prompt:
+  file: instruction_tuned.md
+  sha256: 75911fe68e46eedb2a6b2b9550f7e7bcde3c71ce74a8a4904e6e8542554bb529
+
+# Plain-text layout (no chat template): every block is "<tag>\n{content}\n</tag>", blocks are
+# separated by a blank line, and the text ends right after the last closing tag.
+# A re-sent <tool_call> gets an extra "\n\n" before it, so there are four newlines between
+# </IS> and <tool_call>; that is how mem1_data.py re-inserted calls during training.
+layout:
+  system_tag: system
+  block_template: "<{tag}>\n{content}\n</{tag}>"
+  block_separator: "\n\n"
+  previous_tool_call_prefix: "\n\n"
 
 input_tags:
   - name: user
@@ -14,10 +33,11 @@ input_tags:
     source: tools
     default: {tools: []}
   - name: context
-    required: false
+    required: true
     repeatable: false
-    format: text
+    format: json
     source: context
+    default: {}
   - name: IS
     required: true
     repeatable: false
@@ -30,6 +50,7 @@ input_tags:
     format: json
     source: tool_results
     schema: tool_result_schema
+    follows_tool_call: true     # rendered after the re-sent <tool_call>, see layout
 input_sources:
   user: user
   tools: tools
@@ -45,7 +66,7 @@ output_tags:
   exactly_one_of: [tool_call, output]
   order: [state_tag, response_alternative]
   allow_whitespace_between_tags: true
-  forbidden_in_output: [context, tool_result, user, tools]
+  forbidden_in_output: [context, tool_result, user, tools, system]
   tool_call_schema:
     type: object
     required: [name, arguments]
@@ -65,26 +86,24 @@ tool_result_block:
   type_value: text
   text_field: text
 
+# Ingest: each observation reaches MEM1 as the result of a host-executed read. The host writes
+# the <tool_call> and the <tool_result>; the model only rewrites <IS>. Whatever the model emits
+# after </IS> (a tool call or an output) is logged and never executed.
 ingest:
   user_source: user
   user_text_file: ingest_user.txt
-  observation_slots:
-    locomo: context
-    memoryagentbench: context
-    adamem:
-      default: context
-      selector:
-        metadata_field: speaker
-        equals: tool
-        slot: tool_result
-    ama_bench: tool_result
-  task_header_benchmark: ama_bench
+  task_header_benchmark: ama_bench   # AMA episodes start with "Task: ...": that text becomes <user>
   task_header_prefix: "Task: "
   task_header_separator: "\n\n"
-  action_visibility: folded
+  observation_tool:
+    name: read_observation
+    description: Read the next observation of this session.
+    inputSchema: {type: object, properties: {}, additionalProperties: false}
   is_error_default: false
   stray_tool_call: log_and_ignore
 
+# Query: <user> = the question, <tools> = {"tools":[]}, <context> = {}, <IS> = MEM1's state.
+# There is no agent loop in Phase 1: a tool call at query time is a format failure.
 query:
   user_source: user
   state_source: previous_state
@@ -97,6 +116,7 @@ generation:
   is_state_max_tokens: 512
   temperature: 0.0
   stop: []
+  trained_max_seq_len: 2048   # longest SFT example (prompt + reply); longer inputs are flagged
 
 validator:
   strict:
@@ -114,6 +134,6 @@ validator:
   lenient:
     non_empty_state_extractable: true
 
+# Kept for llm/model_registry.py (benchmark configs): the only profile is the SFT prompt.
 prompt_profiles:
-  base_instructed: instruction_base.md
   tuned: instruction_tuned.md

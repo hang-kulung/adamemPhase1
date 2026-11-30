@@ -12,7 +12,7 @@ This repository does **not** implement the later adaptive selector, routing MLP,
 
 1. **Flat RAG** — one memory per ingest observation, BGE embeddings in real runs, hash embeddings in mock runs, top-k cosine/inner-product retrieval.
 2. **Episodic** — episode store plus periodic reflections. The current importance value is a constant placeholder and Episodic retrieval normalizes candidates per query.
-3. **MEM1** — one compact internal state rewritten after ingest. Legacy mode is `legacy_prompt`; optional `contract_v1_1` mode is registry/config-driven.
+3. **MEM1** — one compact internal state rewritten after ingest, on the fine-tuned model.
 
 All stores are independent. `reset()` must start every strategy from a clean state.
 
@@ -114,36 +114,32 @@ The implemented dev subset is FactConsolidation/Conflict_Resolution. The upstrea
 
 AMA tool traces are replayed. The saved smoke result uses a deterministic proxy, not an official separate-judge result.
 
-## MEM1 contract and model registry
+## Agents, models and the MEM1 contract
 
-`legacy_prompt` remains the default and must preserve legacy prompts, parsing, artifacts, and behavior byte-identically.
+Phase 1 agent setup (`configs/agent_models.yaml`, 4-bit NF4 on a Colab T4, one model loaded at a time):
 
-`contract_v1_1` is opt-in through:
+- MEM1 → fine-tuned model: base `Qwen/Qwen2.5-7B` + LoRA `weights/best_adapter` (SFT run 3 best; needs `peft>=0.22`).
+- RAG and Episodic → plain base `Qwen/Qwen2.5-7B`, each with its own system prompt (`agents/rag/prompts/`, `agents/episodic/prompts/`) in the tagged, prefilled-`<output>` format of `agents/prompting.py`.
+- Entry points: `entrypoints/mem1.py`, `rag.py`, `episodic.py` (`python -m entrypoints.<agent> [--check-model|--switch-model|--mock|--session-file F]`). Each checks which model the Colab server holds; the server switches only on `/load` and answers 409 otherwise.
+- No agent loop in Phase 1. A MEM1 tool call at query time is a format failure.
 
-- `configs/mem1_contract.yaml`
-- `configs/mem1_models.yaml` or `configs/mem1_models_15b_pilot.yaml`
-- benchmark configs with `mem1.interface: contract_v1_1`
-- prompt files in `agents/mem1/prompts/`
+MEM1 contract (`configs/mem1_contract.yaml` v1.2, `agents/mem1/contract.py`):
 
-Do not hard-code contract tag names or rules into Python. Contract profiles and schema belong in the YAML and prompt files.
+- The system prompt `agents/mem1/prompts/instruction_tuned.md` is the SFT training prompt byte-for-byte; the loader checks its SHA-256.
+- Raw-text input (no chat template) in the SFT layout: `<system>`, `<user>`, `<tools>`, `<context>`, `<IS>`, then optionally the re-sent `<tool_call>` (four newlines after `</IS>`) and `<tool_result>`. Verified against all SFT rows by `scripts/checks/check_mem1_render_vs_sft.py`.
+- Ingest: the observation is the result of a host-executed `read_observation` call; only `<IS>` is kept and anything after it is logged, never executed.
+- Query: question in `<user>`, `{"tools":[]}`, `{}` context, current `<IS>`; the answer is `<output>`; the generated state is discarded.
+- Tag names and rules live in the YAML and prompt files, not in Python.
 
-Contract rules:
-
-- Ordered input sections are `<user>`, `<tools>`, `<context>`, `<IS>`, `<tool_result>` as applicable.
-- An ingest/query continuation must contain exactly one `<IS>` and exactly one of `<tool_call>` or `<output>`.
-- Stray tool calls are recorded and ignored, never executed.
-- Query-time generated state is discarded; answer extraction uses `<output>` in contract mode.
-- Base and tuned models share the builder, parser, and validator; only the prompt/profile and model route differ.
-
-The current tuned checkpoint is a placeholder in `configs/mem1_models.yaml`. Do not claim a tuned-model gate has run.
+The older `llm/model_registry.py` routing and the Instruct-model benchmark configs remain only until the benchmarks are moved to the agent setup.
 
 ## Environment and commands
 
 Current CPU/pilot assumptions:
 
 - Python 3.11 or 3.12.
-- Real small-model runs use CPU, float32, and `Qwen2.5-0.5B-Instruct` or `Qwen2.5-1.5B-Instruct` in dev/pilot configs.
-- 7B configs are staged or GPU-oriented and are not proven through tuned weights.
+- Real agent runs use the Colab T4 server (`scripts/colab_remote.py up`); this machine has no GPU and no torch.
+- Older dev/pilot benchmark configs use CPU `Qwen2.5-0.5B/1.5B-Instruct`; they predate the agent setup.
 - 32K MAB contexts and real 7B runs can be long or exceed local RAM; inspect saved artifacts first.
 
 Create the environment from `docs/ADAMEM_PHASE1_TEAM_DEMO_SETUP.txt` as needed. Core mock/demo dependencies are NumPy, PyYAML, pytest, SentenceTransformers/Transformers, pyarrow, tiktoken, NLTK, and optionally FAISS; NumPy is the fallback for retrieval.
@@ -165,7 +161,7 @@ python tests/test_scoring_v2.py
 python tests/test_mem1_contract.py
 ```
 
-Additional tests cover AdaMem, MAB, AMA, prompt hooks, and model registry.
+Additional tests cover AdaMem, MAB, AMA, agent prompts and entry points (`tests/test_agent_prompts.py`), the remote server, and the model registry.
 
 ### Mock smoke runs
 
@@ -246,18 +242,16 @@ colab --auth=adc usage
 - Creating a Colab session allocates remote compute and may consume limited or paid resources. Get my explicit approval before creating a session, allocating a GPU/TPU, or starting training. State the accelerator and expected work first. Never assume a GPU is available.
 - Do not modify or stop sessions that I did not ask you to manage.
 
-## Working rules
 
-1. Inspect code and saved artifacts before changing them.
-2. Follow existing file and naming conventions;
-3. Ask before architectural changes, benchmark agent signatures, runner contracts, label semantics.
-4. Never overwrite or delete existing `experiments_*`, `datasets_*`, or `db/*.sqlite` artifacts. Use a fresh config and new output/dataset/database roots.
-5. Never edit a frozen config or rerun output root once a run has begun; create a copy for a new experiment.
-6. If a change affects RAG/Episodic behavior or tooling, account for MEM1 too and keep every metric/table capable of showing all three strategies.
-7. Do not add retention-boosting instructions to MEM1 prompts.
-8. Do not paper over low compliance or empty-state failures. Report them as pilot limitations.
-9. Mock results must be labeled as mock/plumbing. Real claims require model size, device, seed, sample size, subset, metric, and abstention rate.
-10. Rescoring and label generation must remain reproducible from raw saved artifacts without model calls.
+## Large verification tasks
+
+Whenever a check covers many items (dataset rows, saved runs, artifacts, configs) — e.g. confirming a format across every training example — do not verify by hand or with a series of ad-hoc inline snippets. Instead:
+
+1. Write one reusable Python script under `scripts/checks/` (e.g. `scripts/checks/check_sft_input_format.py`) that takes the input paths as arguments.
+2. Have it write a concise report to `outputs/checks/<check_name>__<YYYYMMDD-HHMMSS>.md`: what was checked, totals, pass/fail counts per rule, and only a few example IDs for each failure.
+3. Read that report and use it as the evidence. Do not print or read the raw items themselves.
+
+Re-run the same script when the data or code changes instead of re-checking manually.
 
 
 ## Before reporting results

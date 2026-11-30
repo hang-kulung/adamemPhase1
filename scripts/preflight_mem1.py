@@ -120,8 +120,7 @@ def _run_case(name: str, sessions, backend, registry_content: dict[str, Any], pr
     else:
         selected = sessions[:5]
     for session in selected:
-        agent = MEM1Agent(backend, 512, 512, 0.0, interface="contract_v1_1",
-                          contract=contract, prompt_profile=profile, benchmark=name,
+        agent = MEM1Agent(backend, 512, 512, 0.0, contract=contract, benchmark=name,
                           model_key=registry_content["agents"]["mem1"])
         ingests = [turn for turn in session.turns if turn.role in ("ingest", "turn")][:10]
         queries = [turn for turn in session.turns if turn.role == "query"]
@@ -214,14 +213,12 @@ def _write_report(results: list[dict[str, Any]], output: Path, mock: bool) -> No
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models-file", default="configs/mem1_models.yaml")
-    parser.add_argument("--profile", default="tuned", choices=("tuned", "base_instructed"))
+    parser.add_argument("--profile", default="tuned", choices=("tuned",))
     parser.add_argument("--mock", action="store_true", help="run deterministic no-weight plumbing preflight")
     parser.add_argument("--output", default=None,
                         help="report path stem; default outputs/mem1_preflight__<profile>[__mock]__<timestamp>/report")
     parser.add_argument("--benchmarks", nargs="+", choices=tuple(BENCH_CONFIGS), default=list(BENCH_CONFIGS))
     args = parser.parse_args()
-    if not args.mock and args.profile == "base_instructed":
-        parser.error("base_instructed pre-flight is not enabled until explicitly approved")
     registry_path = Path(args.models_file)
     if not registry_path.is_absolute():
         registry_path = ROOT / registry_path

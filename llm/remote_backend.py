@@ -16,8 +16,9 @@ read from the environment / project `.env` file and never enter config hashes:
                              tailscaled runs with --tun=userspace-networking (no tailscale0
                              interface, e.g. ChromeOS/Crostini) and --outbound-http-proxy-listen
 
-What the model IS (hf_name, dtype, quantization, device) stays in the frozen YAML
-config and is sent with every request; the server loads it on demand.
+What the model IS (hf_name, adapter, quantization, prompt format, ...) is a model spec
+(llm/model_spec.py) sent with every request. The server switches models only on /load;
+a request for a model that is not loaded fails with HTTP 409.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from llm.model_spec import ModelMismatchError, describe, normalize_model_spec, same_model
 from llm.qwen_wrapper import GenerationResult, HiddenStateResult, LLMBackend
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -133,13 +135,17 @@ class RemoteClient:
 
 def model_spec_from_config(model_cfg: dict[str, Any]) -> dict[str, Any]:
     """The fields QwenBackend is constructed from; these identify the remote model."""
-    return {
+    spec = {
         "hf_name": model_cfg["hf_name"],
         "device": model_cfg.get("device", "cuda"),
         "dtype": model_cfg.get("dtype", "float16"),
         "quantization": model_cfg.get("quantization", "none"),
         "attn_implementation": model_cfg.get("attn_implementation", "sdpa"),
     }
+    for key in ("name", "adapter_path", "adapter_sha256", "prompt_format"):
+        if model_cfg.get(key) is not None:
+            spec[key] = model_cfg[key]
+    return spec
 
 
 def _decode_vector(payload: dict[str, Any]) -> np.ndarray:
@@ -150,23 +156,44 @@ def _decode_vector(payload: dict[str, Any]) -> np.ndarray:
     return vec
 
 
-class RemoteQwenBackend(LLMBackend):
-    """Drop-in LLMBackend whose generate/extract_hidden_state run on the server."""
+def loaded_model(client: RemoteClient) -> Optional[dict[str, Any]]:
+    """The spec of the model the server currently holds (None if none, or no auth)."""
+    return client.health().get("loaded_model")
 
-    def __init__(self, spec: dict[str, Any], client: Optional[RemoteClient] = None):
+
+class RemoteQwenBackend(LLMBackend):
+    """Drop-in LLMBackend whose generate/extract_hidden_state run on the server.
+
+    switch=True : make `spec` the server's model (POST /load; a no-op if already loaded).
+    switch=False: attach only if the server already holds `spec`, else ModelMismatchError.
+    """
+
+    def __init__(self, spec: dict[str, Any], client: Optional[RemoteClient] = None,
+                 switch: bool = True):
         self.client = client or RemoteClient()
         self.spec = dict(spec)
-        info = self.client.request("POST", "/load", {"model": self.spec})
-        self.hidden_dim = int(info["hidden_dim"])
-        self.server_info = info
+        normalize_model_spec(self.spec)   # fail early on a malformed spec
+        status = self.client.health()
+        current = status.get("loaded_model")
+        if current is not None and same_model(current, self.spec):
+            self.hidden_dim = int(status["hidden_dim"])
+            self.server_info = status
+        elif switch:
+            info = self.client.request("POST", "/load", {"model": self.spec})
+            self.hidden_dim = int(info["hidden_dim"])
+            self.server_info = info
+        else:
+            raise ModelMismatchError(f"the Colab server holds {describe(current)}, but this needs "
+                                     f"{describe(self.spec)}; switch models first (--switch-model)")
 
-    def generate(self, prompt, max_new_tokens, temperature):
+    def generate(self, prompt, max_new_tokens, temperature, stop=None):
         out = self.client.request("POST", "/generate", {
-            "model": self.spec, "prompt": prompt,
-            "max_new_tokens": int(max_new_tokens), "temperature": float(temperature)})
+            "model": self.spec, "prompt": prompt, "max_new_tokens": int(max_new_tokens),
+            "temperature": float(temperature), "stop": list(stop) if stop else None})
         # Latency is the server-side model time, matching what a local backend
         # reports; network round-trip is deliberately excluded.
-        return GenerationResult(out["response"], float(out["generation_latency_ms"]))
+        return GenerationResult(out["response"], float(out["generation_latency_ms"]),
+                                out.get("prompt_tokens"), out.get("completion_tokens"))
 
     def extract_hidden_state(self, prompt, response, layer_index=-1):
         out = self.client.request("POST", "/hidden_state", {

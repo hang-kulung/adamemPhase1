@@ -10,9 +10,22 @@ Read-MLP, Write-Back-MLP and Importance-Scorer phases.
 Real model inference runs on a **Google Colab T4 GPU** reached over **Tailscale**. The harness,
 data and all results stay on your machine.
 
-> Status: all four benchmark adapters are integrated, and Qwen2.5-7B-Instruct runs end to end
-> through the remote Colab server. The configured runs are pilot-scale (single windows, contexts
-> and episodes, one seed). See [Current state](#6-current-state).
+**Phase 1 agents and models** (`configs/agent_models.yaml`):
+
+| Agent | Model (4-bit NF4 on the Colab T4) | System prompt | Input / answer format |
+|---|---|---|---|
+| MEM1 | **fine-tuned**: base `Qwen/Qwen2.5-7B` + our LoRA adapter (`weights/best_adapter`) | the SFT training prompt (`agents/mem1/prompts/instruction_tuned.md`) | exact SFT layout; reply `<IS>…</IS><output>…</output>` |
+| RAG | plain base `Qwen/Qwen2.5-7B` | `agents/rag/prompts/system.md` | tagged text, answer written into a prefilled `<output>` |
+| Episodic | plain base `Qwen/Qwen2.5-7B` | `agents/episodic/prompts/system.md` | same as RAG |
+
+Only one model is loaded at a time; each agent has its own entry point that checks (and on
+request switches) the model on Colab. See [2.5](#25-run-the-agents-and-the-benchmarks).
+
+> Status: the three agents, their prompts and the two-model Colab server are implemented and
+> tested with mock models. **No real run on the fine-tuned model has been made yet.** The
+> benchmark runners have **not** been rewired to the new agent/model setup (next stage), so
+> their existing configs still describe the older Instruct-model setup. See
+> [Current state](#6-current-state).
 
 ---
 
@@ -26,7 +39,6 @@ data and all results stay on your machine.
 6. [Current state](#6-current-state)
 7. [Known issues and limitations](#7-known-issues-and-limitations)
 8. [Future additions](#8-future-additions)
-9. [Working rules](#9-working-rules)
 
 ---
 
@@ -69,7 +81,10 @@ python scripts/download_data.py            # or: --only locomo|mab|ama
 
 ```bash
 python -m pytest -q -p no:cacheprovider            # unit + integration tests
-python scripts/run_locomo.py --mock --num-windows 1  # plumbing smoke runs
+python -m entrypoints.mem1 --mock                    # one agent on the built-in demo session
+python -m entrypoints.rag --mock
+python -m entrypoints.episodic --mock
+python scripts/run_locomo.py --mock --num-windows 1  # benchmark plumbing smoke runs
 python scripts/run_mab.py    --mock --num-contexts 1
 python scripts/run_ama.py    --mock --num-episodes 1
 python scripts/run_adamem.py --mock --subset pilot   # needs the private AdaMem data
@@ -96,13 +111,25 @@ performance evidence.**
  └──────────────────────────────────────┘              └────────────────────────────────────┘
 ```
 
-The VM runs the repository's **own** `QwenBackend`, so the chat template, greedy decoding and the
+The VM runs the repository's **own** `QwenBackend`, so tokenization, greedy decoding and the
 hidden-state recipe are identical to a local transformers run. Only where the weights live
 changes. Hidden states are extracted on every turn for the importance labels, so the server must
 be a transformers backend.
 
-- **What runs** (model id, dtype, quantization, embedder) is in the frozen YAML config, and so in
-  the config hash. Configs choose the remote path with `model.generation_backend: remote` and
+The Phase 1 agents use `prompt_format: raw`: the client renders the complete model input and the
+server tokenizes it as-is, with **no chat template**. That matters because the base model's chat
+tokens (`<|im_start|>`, `<|im_end|>`) are untrained, as measured by
+`scripts/checks/check_special_token_rows.py`.
+
+**Two models, one at a time.** The fine-tuned MEM1 model and the plain base model share the same
+base weights. The notebook downloads them once and `up` uploads the adapter, so switching only
+reloads from the VM's disk (about 1–2 minutes). The server switches **only** on an explicit
+`/load`; a request for a model that is not loaded fails with HTTP 409, so a run can never
+silently use the wrong model.
+
+- **What runs** (model id, adapter, dtype, quantization, embedder) is in YAML: for the agent entry
+  points `configs/agent_models.yaml`, for benchmark runs the frozen benchmark config. Either way
+  it is part of the config hash. Configs choose the remote path with `model.generation_backend: remote` and
   `embedding.backend: remote`.
 - **Where it runs** (URL, token, proxy, Tailscale key, Colab session) is in `.env`, which is
   gitignored and never hashed.
@@ -151,7 +178,9 @@ cp .env.example .env      # then fill TAILSCALE_AUTH_KEY (and ADAMEM_REMOTE_PROX
 | `COLAB_CLI`, `COLAB_AUTH`, `COLAB_SESSION_NAME`, `COLAB_GPU` | Colab CLI path, `adc`, session name `adamem-qwen`, `T4` |
 | `COLAB_MAX_HOURS` | Auto-stop lifetime after `up` (default **8**) |
 | `COLAB_KEEPALIVE_S` | Seconds between kernel keepalives sent by the watchdog (default 240; 0 disables) |
-| `ADAMEM_PRELOAD_SPEC`, `ADAMEM_PRELOAD_EMBEDDER` | Model and embedder loaded before the server reports healthy |
+| `ADAMEM_PRELOAD_MODEL` | Model key from `configs/agent_models.yaml` loaded before the server reports healthy (default `mem1_qwen25_7b_lora`; `none` = no preload) |
+| `ADAMEM_PRELOAD_EMBEDDER` | SentenceTransformer loaded before serving (BGE, for RAG/Episodic) |
+| `ADAMEM_PRELOAD_SPEC` | Legacy JSON model spec, used only when `ADAMEM_PRELOAD_MODEL=none` |
 
 ### 2.3 Start (or reuse) the GPU server
 
@@ -162,13 +191,18 @@ python scripts/colab_remote.py up            # optional: --hours 8, --restart
 On first use, `up` does the following:
 
 1. Creates the T4 VM.
-2. Uploads `llm/qwen_wrapper.py` and `remote/qwen_server.py`, plus a short-lived `remote.env`
-   holding the secrets. The notebook deletes `remote.env` after reading it.
+2. Uploads the server code (`llm/qwen_wrapper.py`, `llm/model_spec.py`, `llm/agent_models.py`,
+   `remote/qwen_server.py`), `configs/agent_models.yaml`, the LoRA adapter folder
+   `weights/best_adapter/` (about 170 MB; files over 32 MB go up in parts that are joined and
+   SHA-256-checked on the VM, because Colab rejects large single uploads), and a short-lived
+   `remote.env` holding the secrets.
+   The notebook deletes `remote.env` after reading it.
 3. Runs `remote/Qwen_Processor_HF.ipynb` on the VM. The notebook installs Tailscale, joins the
-   tailnet, installs bitsandbytes, starts the server, and arms the auto-shutdown timer.
+   tailnet, installs `peft==0.22.0` and bitsandbytes, downloads base `Qwen/Qwen2.5-7B`, starts the
+   server with the `ADAMEM_PRELOAD_MODEL` model loaded, and arms the auto-shutdown timer.
 4. Writes `ADAMEM_REMOTE_URL` into `.env`.
 
-The first start downloads Qwen2.5-7B-Instruct and takes about 10 minutes.
+The first start downloads the base model (about 15 GB) and takes about 10 minutes.
 
 **One VM serves many runs.** Benchmark runs only read `ADAMEM_REMOTE_URL` and never provision.
 Running `up` again is instant while the server is healthy. On an unhealthy server, `up` re-runs
@@ -181,20 +215,69 @@ re-download.
 python scripts/check_remote.py
 ```
 
-This checks, in order: health over Tailscale and the token; loading the config's exact model
-spec; a greedy generation run twice (the outputs must match); hidden-state shape; and BGE
-embeddings (unit norm, with a related text scoring above an unrelated one). It ends with
-`"remote_check": "PASSED"`.
+This checks, in order: health over Tailscale and the token; the agent model the server already
+holds (or `--model <key>` to switch to one); a greedy generation run twice (the outputs must
+match); hidden-state shape; and BGE embeddings (unit norm, with a related text scoring above an
+unrelated one). It ends with `"remote_check": "PASSED"`.
 
-### 2.5 Run the benchmarks
+### 2.5 Run the agents and the benchmarks
+
+**Agent entry points.** Each agent has its own entry point (`entrypoints/mem1.py`, `rag.py`,
+`episodic.py`). Each one can be called from Python or run from the terminal. Before any model
+call it checks which model Colab holds, and it stops if that is the wrong one unless switching is
+allowed.
 
 ```bash
-# Legacy MEM1 prompt, all strategies on Qwen2.5-7B-Instruct 4-bit (remote)
+python -m entrypoints.mem1 --check-model           # loaded vs needed model; exit 1 on mismatch
+python -m entrypoints.mem1 --switch-model          # MEM1 on the fine-tuned model (demo session)
+python -m entrypoints.rag --switch-model           # switches Colab to the plain base model
+python -m entrypoints.episodic                     # same base model: no switch needed
+python -m entrypoints.rag --session-file my_session.json --seeds 0 1
+python -m entrypoints.episodic --mock              # no Colab: mock model + hash embeddings
+```
+
+```python
+from entrypoints import mem1, rag
+mem1.check()                                       # {"match": ..., "loaded_description": ...}
+mem1.run(sessions=my_task_sessions, switch_model=True)
+rag.run(session_file="my_session.json")
+```
+
+- Without `--session-file`, an entry point runs the built-in demo conversation
+  (`entrypoints/demo_session.json`, 8 messages and 3 questions).
+- A session file is JSON with `session_id` and `turns` (one object or a list of them). Turn
+  fields are the `Turn` fields in `schema/task_session.py`.
+- Results go to `outputs/agent_<strategy>[__mock]__<timestamp>/`, in the same `raw/` layout as
+  benchmark runs, plus `run_info.json`.
+- Run the agents grouped by model to avoid reloads: MEM1 first, then RAG and Episodic.
+
+**Interactive inference** (talk to one agent's model yourself):
+
+```bash
+python scripts/infer_mem1.py [--show-prompt] [--switch-model]   # you type <IS>, <context> JSON, <user>
+python scripts/infer_rag.py  [--memories-file notes.txt]         # you type memories, then questions
+python scripts/infer_episodic.py                                 # same, with reflections every 5 memories
+```
+
+- `infer_mem1.py` builds the prompt with the MEM1 agent's own renderer (SFT system prompt and
+  layout, `<tools>` = `{"tools":[]}`) and prints the model's raw reply (`<IS>…</IS><output>…</output>`).
+  Press Enter to keep the value shown in brackets; the `<IS>` default is the previous reply's state.
+  For one turn without prompts: `--is "…" --context '{…}' --user "…"`.
+- `infer_rag.py` / `infer_episodic.py` store each memory exactly as an ingest turn, then answer
+  each question with the agent's retrieval and prompt, and print the raw `<output>…</output>`.
+  `+ text` adds a memory while asking.
+- All three check the Colab model like the entry points and accept `--mock`.
+
+**Benchmarks.** The benchmark runners below still use their existing configs (model registry,
+Qwen2.5-7B-Instruct). Connecting them to the per-agent models is the next stage.
+
+```bash
+# Older setup: all strategies on Qwen2.5-7B-Instruct 4-bit (remote)
 python scripts/run_locomo.py --config configs/phase1_locomo_remote_sample.yaml
 python scripts/run_mab.py    --config configs/phase1_mab_remote_sample.yaml
 python scripts/run_ama.py    --config configs/phase1_ama_remote_sample.yaml
 
-# MEM1 contract v1.1 with the tuned prompt (agents/mem1/prompts/instruction_tuned.md)
+# Older setup: MEM1 with the SFT prompt on untuned Qwen2.5-7B-Instruct
 python scripts/run_locomo.py --config configs/phase1_locomo_remote_tunedprompt.yaml
 python scripts/run_mab.py    --config configs/phase1_mab_remote_tunedprompt.yaml
 python scripts/run_ama.py    --config configs/phase1_ama_remote_tunedprompt.yaml
@@ -205,8 +288,7 @@ python scripts/analyze_mab.py    outputs/mab__remote_tunedprompt__<timestamp>
 python scripts/analyze_ama.py    outputs/ama__remote_tunedprompt__<timestamp>
 ```
 
-Each run prints its folder at the start (`run folder: …`) and the end (`outputs: …`). For a new
-setting, **copy a config** instead of editing a frozen one.
+Each run prints its folder at the start (`run folder: …`) and the end (`outputs: …`).
 
 ### 2.6 Where results go
 
@@ -267,8 +349,9 @@ list. To run it yourself from the browser instead:
 1. In Colab, use *File → Upload notebook* and pick `remote/Qwen_Processor_HF.ipynb`.
 2. Set the runtime to T4.
 3. Add Colab secrets `TAILSCALE_AUTH_KEY` and `ADAMEM_REMOTE_TOKEN` (the same token as in `.env`).
-4. Click *Run all*. Cell 1 asks you to pick `llm/qwen_wrapper.py` and `remote/qwen_server.py`
-   from your checkout.
+4. Upload `weights/best_adapter/` to `/content/adamem/weights/best_adapter/`, then click
+   *Run all*. Cell 1 asks you to pick the server files listed in its `NEEDED` tuple from your
+   checkout.
 5. Copy the printed `ADAMEM_REMOTE_URL` into `.env`.
 
 ### 2.8 Ending the session
@@ -322,8 +405,12 @@ sentence-transformers and accelerate (plus bitsandbytes for 4-bit on CUDA). The 
   level.
 - **Quantization.** A T4 has 16 GB of VRAM and no bf16, so 7B runs use 4-bit NF4 with fp16 compute.
   This numeric setting differs from fp16/bf16 7B and must be stated with results.
-- **One model at a time.** The server keeps one LLM resident. A request with a different model
-  spec evicts it and loads the new one. All model calls are serialized.
+- **One model at a time.** The server keeps one LLM resident. Only `/load` switches it (evict,
+  then reload from disk). `/generate` and `/hidden_state` for any other model answer HTTP 409.
+  All model calls are serialized.
+- **Adapter identity.** The client hashes `weights/best_adapter/adapter_model.safetensors`
+  locally and sends the SHA-256 in the model spec. The server refuses an adapter with a
+  different hash.
 - **Server API.** `remote/qwen_server.py` uses standard-library HTTP and a bearer token on every
   endpoint except a minimal `/health`. Endpoints: `/health`, `/load`, `/generate`,
   `/hidden_state`, `/load_embedder`, `/embed`.
@@ -354,9 +441,13 @@ selector, the routing MLP, or heterogeneous/shared memory stores.
 ```text
 schema/        TaskSession and Turn types and validation (canonical contract)
 benchmarks/    LoCoMo, AdaMem, MemoryAgentBench, AMA-Bench and synthetic loaders
-agents/        base interface + rag/, episodic/, mem1/ (mem1/contract.py, mem1/prompts/)
-llm/           qwen_wrapper.py (QwenBackend, MockBackend), remote_backend.py, model_registry.py
+agents/        base interface, prompting.py (RAG/Episodic format), rag/, episodic/, mem1/
+               (each with prompts/; mem1/contract.py renders and validates the MEM1 contract)
+entrypoints/   one entry point per agent (mem1.py, rag.py, episodic.py) + demo_session.json
+llm/           qwen_wrapper.py (QwenBackend, MockBackend), remote_backend.py, model_spec.py,
+               agent_models.py (configs/agent_models.yaml), model_registry.py (benchmark configs)
 remote/        qwen_server.py + Qwen_Processor_HF.ipynb (Colab GPU server)
+weights/       best_adapter/: the fine-tuned MEM1 LoRA adapter (gitignored)
 runner/        session → seed → strategy loop, checkpoints, resume, hidden states
 tools/         deterministic replay of recorded tool calls (never live tools)
 evaluator/     metric dispatch + LoCoMo / AdaMem / MAB / AMA scorers, optional AMA judge
@@ -365,8 +456,9 @@ labeling/      model-free Read / Write-Back / Importance datasets
 logging_/      ArtifactWriter (raw JSON / NumPy artifacts)
 db/            SQLite indexing code (each run's index is outputs/<run>/experiments.sqlite)
 outputs/       one folder per run (gitignored), see section 2.6
-scripts/       run_*, analyze_*, summarize_*, rescore, preflight, colab_remote, check_remote, download_data
-configs/       frozen experiment configs, MEM1 contract and model registries
+scripts/       run_*, analyze_*, summarize_*, rescore, preflight, colab_remote, check_remote, download_data;
+               checks/ holds verification scripts that write reports to outputs/checks/
+configs/       agent_models.yaml, mem1_contract.yaml, benchmark configs and model registries
 tests/         unit and integration tests
 ```
 
@@ -406,49 +498,87 @@ Runner invariants:
     is stored.
 - **Episodic + reflection** (`agents/episodic/agent.py`):
   - episodes go into an in-memory SQLite store;
-  - every 5 stored turns the LLM writes a reflection, which is stored as an episode;
+  - every 5 stored turns the LLM writes a reflection, which is stored as an episode. It is stored
+    **only** when the model closes its `<output>` tag with text; otherwise the failure is logged
+    and nothing is stored;
   - importance is a **constant placeholder** (5.0 for episodes, 6.0 for reflections);
   - retrieval scores `0.34·recency + 0.33·relevance + 0.33·importance`, with each component
     min-max normalized **over that query's candidates**.
-- **MEM1** (`agents/mem1/agent.py`): one compact `<IS>` state rewritten after every ingest. The
-  query uses the state as context and never commits a state.
-  - `legacy_prompt` (default): `<IS>…</IS>` rewrite and `<answer>` extraction; the state is capped
-    at 512 **words**. This mode must stay byte-identical.
-  - `contract_v1_1` (opt-in via `models_file`): ordered input tags `<user> <tools> <context> <IS>
-    <tool_result>`. Each response must contain exactly one `<IS>` plus exactly one of
-    `<tool_call>` / `<output>`, checked by strict and lenient validators. Stray tool calls are
-    logged and never executed. The answer comes from `<output>`. Tags and rules live in
-    `configs/mem1_contract.yaml`; profiles are `base_instructed` (`instruction_base.md`) and
-    `tuned` (`instruction_tuned.md`). No retention-boosting instructions are allowed in any profile.
+- **MEM1** (`agents/mem1/agent.py`): one compact `<IS>` state rewritten after every ingest. Queries
+  use the state and never commit a new one. Details in 4.4.
 
-### 4.4 LLM layer and model routing
+**RAG and Episodic prompt format** (`agents/prompting.py`). The input is plain text built from
+ordinary-token tags, and the prompt ends with an open `<output>` tag:
 
-- `QwenBackend`: HF transformers. Generation is greedy at temperature 0. Hidden states come from
-  a separate teacher-forced forward pass, mean-pooled over response tokens of the final layer;
-  the width is read from the model (3584 for 7B).
-- `MockBackend`: deterministic and dependency-free; for plumbing only.
+```text
+<system>
+{agents/rag/prompts/system.md or agents/episodic/prompts/system.md}
+</system>
+
+<user>
+{question}[\n\n{benchmark answer rule, if the turn has one}]
+</user>
+
+<memories>
+1. [rag_D1_3 | turn D1_3] Caroline: ...            (Episodic: [epi_D1_3 | episode | turn D1_3],
+2. ...                                              [refl_D1_5 | reflection | turns D1_1, ...])
+</memories>
+
+<output>
+```
+
+- The model writes the answer and `</output>`, and generation stops at `</output>`.
+- The saved response is `<output>…</output>`, so the evaluators' `<output>` extraction works
+  unchanged.
+- An answer that never closes the tag is kept as-is and flagged `closed_tag=false`; it is never
+  repaired.
+- Each system prompt contains one made-up worked example showing the format and the
+  `No information available` answer. Reflections use `agents/episodic/prompts/reflection_system.md`
+  with an `<episodes>` block.
+
+### 4.4 LLM layer and models
+
+- `QwenBackend`: HF transformers.
+  - Greedy decoding at temperature 0. Optional stop strings.
+  - Reports prompt and completion token counts.
+  - Can load a PEFT/LoRA adapter (`peft >= 0.22`) with the adapter's own tokenizer, and verifies
+    the adapter's SHA-256.
+  - `prompt_format: raw` tokenizes the given text as-is (no chat template, no added special
+    tokens). `chat` is the older chat-template path, kept for the existing benchmark configs.
+  - Hidden states come from a separate teacher-forced forward pass, mean-pooled over the response
+    tokens of the final layer. For a PEFT model the forward pass runs through the LoRA layers.
+    The width is read from the model (3584 for 7B).
+- `MockBackend`: deterministic and dependency-free; it answers in the format each prompt asks
+  for. Plumbing only.
 - `RemoteQwenBackend` / `RemoteEmbedder`: the same calls served by `remote/qwen_server.py`.
-  Reported latencies are server-side model time; network time is excluded.
-- **Model registry** (`llm/model_registry.py`, `models_file:` in a config): routes `rag`,
-  `episodic`, `mem1`, `hidden_states` and `judge` to model keys, and supports PEFT adapters on a
-  local transformers base. Registries:
-  - `mem1_models.yaml`: target design. Base `Qwen/Qwen2.5-7B` for RAG/Episodic and a tuned MEM1
-    adapter whose path is still a placeholder.
-  - `mem1_models_15b_pilot.yaml`: 1.5B contract pilot.
-  - `mem1_models_remote_7b_tuned_prompt.yaml`: remote 7B-Instruct with the tuned prompt.
-- **MEM1 design decisions.**
-  - In the target design, RAG and Episodic use base Qwen2.5-7B and MEM1 uses the fine-tuned
-    Qwen2.5-7B, so memory structure and weights vary together. Report it as a design choice.
-  - One contract file plus prompt files govern the XML tags, so MEM1 runs on either model by
-    changing only the config.
-- **MEM1 pre-flight** checks contract compliance (strict format, empty states, stray tool calls,
-  state length) over frozen loader selections before a real run. It writes `.md` and `.json`
-  reports to `outputs/mem1_preflight__<profile>[__mock]__<timestamp>/`:
-
-  ```bash
-  python scripts/preflight_mem1.py --models-file configs/mem1_models_remote_7b_tuned_prompt.yaml --profile tuned
-  python scripts/preflight_mem1.py --mock     # scripted compliant responder; tests the plumbing only
-  ```
+  `RemoteQwenBackend(spec, switch=False)` attaches only if the server already holds `spec`.
+  Reported latencies are server-side model time.
+- **Agent models** (`configs/agent_models.yaml`, `llm/agent_models.py`): the two model specs
+  (`mem1_qwen25_7b_lora`, `qwen25_7b_base`), the model and settings for each agent, and the
+  embedder. The entry points read this file.
+- **MEM1 contract** (`configs/mem1_contract.yaml` v1.2, `agents/mem1/contract.py`):
+  - **System prompt.** It is the SFT training prompt, byte for byte. The loader refuses to run if
+    its SHA-256 changes.
+  - **Input layout** (raw text). Each block is written `<tag>\n…\n</tag>` and blocks are separated
+    by a blank line: `<system>`, `<user>`, `<tools>`, `<context>`, `<IS>`, then optionally the
+    previous `<tool_call>` and the `<tool_result>`. JSON is compact. There are four newlines
+    before a re-sent `<tool_call>`, reproducing a quirk of the training pipeline. The renderer
+    reproduces all 1,699 SFT training/validation inputs byte for byte
+    (`scripts/checks/check_mem1_render_vs_sft.py`).
+  - **Ingest turn.** The observation arrives as the result of a host-executed `read_observation`
+    call: the host writes both the `<tool_call>` and the `<tool_result>`. MEM1 keeps the new
+    `<IS>`. A tool call or output after it is logged and never executed.
+  - **Query turn.** `<user>` is the question, with `{"tools":[]}`, `{}` context and the current
+    `<IS>`. The answer comes from `<output>`. The generated state is discarded. A tool call here
+    is a format failure, because Phase 1 has no agent loop.
+  - **Validation.** Strict and lenient validators check every reply. A reply without exactly one
+    non-empty `<IS>` keeps the previous state.
+- **Model registry** (`llm/model_registry.py`, `models_file:` in a benchmark config): the older
+  per-role routing used by the existing benchmark configs. It will be replaced when the benchmarks
+  move to `configs/agent_models.yaml`.
+- **MEM1 pre-flight** checks contract compliance over frozen benchmark selections and writes
+  reports to `outputs/mem1_preflight__<profile>[__mock]__<timestamp>/`
+  (`python scripts/preflight_mem1.py --mock`).
 
 ### 4.5 Evaluation, comparison, analysis, labels
 
@@ -526,8 +656,8 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
   differ.
 - The dataset has no gold evidence positions, so evidence recall and stale-answer correctness
   cannot be measured.
-- A freshness rule for serial-numbered facts is added to the query prompt for all three
-  strategies.
+- A freshness rule for serial-numbered facts is added to the RAG and Episodic question. MEM1's
+  contract input has no slot for it yet (see section 7).
 - 32K contexts are slow on small hardware. Use `--resume --output-dir outputs/<folder>` to continue
   interrupted runs.
 
@@ -549,106 +679,86 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
 
 - Shared schema, three isolated agents, runner with per-turn checkpoints and resume, hidden-state
   extraction, tool replay, artifact logging, SQLite index, comparison, and model-free label generation.
-- All four benchmark adapters, with their evaluators, analysis scripts and frozen configs.
-- MEM1 in both modes: `legacy_prompt` and the opt-in `contract_v1_1`, with a model registry,
-  prompt profiles, validators and a mock pre-flight (`scripts/preflight_mem1.py`).
-- Remote GPU execution:
-  - Colab T4 server, Tailscale networking and `.env` configuration;
-  - a reusable VM with an 8-hour auto-stop, a live browser link, and a connection check.
-- Ready-to-run remote configs: `configs/phase1_{locomo,mab,ama}_remote_sample.yaml` (legacy
-  MEM1) and `configs/phase1_{locomo,mab,ama}_remote_tunedprompt.yaml` (MEM1 contract v1.1 with
-  the tuned prompt).
-- Tests: the remote-protocol tests plus the existing suites. All pass except the 3 in
-  `tests/test_adamem.py`, which need the private AdaMem data.
+- The Phase 1 agent setup:
+  - MEM1 on the fine-tuned adapter (`weights/best_adapter`, SFT run 3 best checkpoint), with the
+    SFT system prompt and input layout (verified byte for byte against all 1,699 SFT inputs);
+  - RAG and Episodic on base Qwen2.5-7B, each with its own system prompt and the prefilled-`<output>`
+    format;
+  - one entry point per agent with model checking and switching;
+  - a Colab server that holds one model at a time, switches only on request, and verifies the
+    adapter hash.
+- All four benchmark adapters, with their evaluators, analysis scripts and configs.
+- Remote GPU execution: Colab T4 server, Tailscale networking and `.env` configuration; a reusable
+  VM with an 8-hour auto-stop, a live browser link, and a connection check.
+- Tests: all pass except the 3 in `tests/test_adamem.py`, which need the private AdaMem data.
 
 **Not available yet**
 
-- The tuned MEM1 adapter: `configs/mem1_models.yaml` still holds a placeholder path, so the
-  tuned-prompt configs run the tuned *prompt* on untuned Qwen2.5-7B-Instruct weights.
+- **No real run of the new setup.** The fine-tuned model has not been served from Colab yet, and
+  4-bit inference has not been compared with the fp16 evaluation from training.
+- **Benchmarks are not yet connected** to the per-agent models. Their runners and configs still
+  use the model registry and Qwen2.5-7B-Instruct.
 - The custom AdaMem data. It is private and not downloaded by `scripts/download_data.py`.
-- Remote loading of PEFT adapters.
-- Multi-seed or benchmark-wide runs. The configured remote runs are single-sample pilots.
+- Multi-seed or benchmark-wide runs.
 
 ---
 
 ## 7. Known issues and limitations
 
-- **MEM1 state quality.**
-  - The legacy ingest prompt ends with the literal template `<IS>updated memory</IS>`
-    (`agents/mem1/agent.py:231`). Qwen2.5-7B-Instruct copies it verbatim, so the state is the
-    placeholder after every turn: 100 % "format-compliant", but empty in practice.
-  - No validator rejects degenerate or placeholder states.
-  - The tuned MEM1 adapter does not exist yet (`configs/mem1_models.yaml` placeholder). The
-    "tuned prompt" runs use **untuned** weights.
+- **The three agents differ in more than memory.** MEM1 uses fine-tuned weights and the contract
+  format; RAG and Episodic use base weights and their own prompts. That is the intended Phase 1
+  design, and results must be reported as model + memory comparisons.
+- **The base model was never instruction-tuned.** RAG and Episodic rely on a worked example and
+  the prefilled `<output>` tag. How well the base model answers is untested on a real run; watch
+  `closed_tag` / `format_ok` in the saved generations.
+- **Base-model special tokens.** Every Qwen2.5-7B base special token except `<|endoftext|>` has
+  untrained embedding and output rows, including the chat tokens. This is why no chat template
+  is used. The adapter trains only the `<tool_call>` / `</tool_call>` rows.
+- **MEM1 input length.** Every SFT example had at most 2,048 tokens. Longer inputs (for example
+  4,096-token MAB chunks) are outside the trained range; MEM1 generations record
+  `over_trained_length`.
+- **Benchmark answer rules.** MAB/AMA `query_instruction` reaches the RAG/Episodic `<user>`
+  block but not MEM1, whose contract has no slot for it yet.
+- **4-bit inference.** Both models run 4-bit NF4 with fp16 compute on a T4. Training was fp16.
+  This must be disclosed with results.
 - **Episodic scoring.** Importance is constant, and per-query min-max normalization can distort
   rankings. Treat Episodic comparisons as confounded until this is audited.
-- **Judges and metrics.** Custom AdaMem uses a same-backbone judge, which risks bias and judge
-  parse failures. AMA uses a lexical proxy, and its official judge (`scripts/judge_ama.py`) is
-  off by default. Metrics differ by benchmark, so success rates are not comparable across
-  benchmarks.
+- **Judges and metrics.** Custom AdaMem uses an LLM judge (with the current benchmark configs,
+  the same backbone as the agent), which risks bias and parse failures. AMA uses a lexical proxy,
+  and its official judge (`scripts/judge_ama.py`) is off by default. Metrics differ by benchmark,
+  so success rates are not comparable across benchmarks.
 - **Evidence annotations.** MAB and AMA have no gold evidence positions. MEM1 evidence and graph
   recall are text-overlap proxies.
-- **Context accounting.** Prompt-token accounting is not reliable. Reflection prompts have no
-  truncation policy. Token caps do not reserve room for generation or the chat template. BGE
-  truncates at 512 tokens.
+- **Context accounting.** Reflection prompts have no truncation policy. Token caps do not reserve
+  room for generation. BGE truncates at 512 tokens.
 - **Labels.** Several Read/Write features are placeholders. Many Read labels come from ties.
   Small runs have few independent groups, so splits can be empty. `WRONG_STORE` cannot be observed.
-- **Remote execution.**
-  - 7B runs are 4-bit NF4, which must be disclosed with results. Embeddings run on the GPU.
-  - Free Colab sessions can be pre-empted.
-  - Remote PEFT adapters are not supported yet.
-  - Only `run_mab.py` exposes `--resume`.
-- **Scale.** No multi-seed or benchmark-wide run exists. The custom AdaMem main set (646 tasks)
-  has not been run with a real model.
+- **Remote execution.** Free Colab sessions can be pre-empted. Only `run_mab.py` exposes `--resume`.
+- **Scale.** No multi-seed or benchmark-wide run exists.
 
 ## 8. Future additions
 
 In priority order:
 
-1. **MEM1:** obtain and integrate the tuned MEM1 checkpoint and run the real contract
-   pre-flight. Add degenerate or placeholder state validation. Decide how to fix the legacy
-   template (needs approval, because legacy mode is frozen). Support PEFT adapters through the
-   remote server.
-2. **Episodic:** audit and fix the score normalization (approval required), then re-run only
-   Episodic against frozen baselines.
-3. **Accounting:** fix prompt-token and context-length accounting with a shared pre-flight
-   length check.
-4. **Annotations:** add evidence and stale-answer annotations for MAB/AMA where possible.
-5. **Splits:** session-level, leakage-safe splits for the 646 AdaMem tasks; backfill the
+1. **First real runs:** serve both models on Colab, check 4-bit generation against the fp16
+   training evaluation, then run each agent on the demo session.
+2. **Benchmarks:** decide how each benchmark maps onto the agents. Points to decide:
+   - MEM1's `<user>` text on ingest and query turns;
+   - what goes into `<context>`;
+   - where MAB/AMA answer rules go for MEM1;
+   - chunk sizes against the 2,048-token training length.
+
+   Then move the benchmark runners to `configs/agent_models.yaml` and the entry points.
+3. **Agent loop (later phase):** let agents call tools (for example a memory-search tool) and feed
+   the results back until they answer. Design notes are in `implementation_plan.md`.
+4. **Episodic:** audit and fix the score normalization, then re-run only Episodic against frozen
+   baselines.
+5. **Accounting:** a shared pre-flight length check for every agent.
+6. **Annotations:** add evidence and stale-answer annotations for MAB/AMA where possible.
+7. **Splits:** session-level, leakage-safe splits for the 646 AdaMem tasks; backfill the
    placeholder Read/Write features.
-6. **Scale-up on GPU:** frozen multi-window LoCoMo across all three strategies; the AdaMem pilot,
-   then the main set; error-free representative AMA episodes; MAB 32K contexts and multi-hop;
-   multiple seeds.
-7. **Judging:** a separate non-self judge for AdaMem, and the official AMA judge.
-8. **Deferred by decision (do not implement unless asked):** a tie margin in comparisons and Read
-   labels, significance gating in `analyze_locomo.py`, and a shared short-answer prompt.
-9. **Later phases:** Read-MLP, Write-Back-MLP and Importance-scorer training, the adaptive
-   selector or router, and heterogeneous memory sessions.
-
-## 9. Working rules
-
-**Artifacts and configs**
-
-1. Never overwrite or delete run folders in `outputs/`. Every run gets a new timestamped folder;
-   `--output-dir` is only for resuming that same run.
-2. Never edit a config once a run has started from it; copy it instead.
-
-**Code changes**
-
-3. Benchmark-specific logic belongs in loaders and evaluators, not in agents.
-4. Changes to RAG/Episodic behaviour or tooling must account for MEM1 too, and every metric or
-   table must be able to show all three strategies.
-5. Keep `legacy_prompt` MEM1 byte-identical. Keep contract tags and rules in YAML and prompt
-   files, not in Python.
-6. Add no "remember everything" or other retention-boosting instructions to any MEM1 prompt:
-   task-anchored memory is a MEM1 design property.
-7. Labeling and rescoring stay model-free and reproducible from raw artifacts.
-
-**Reporting**
-
-8. Never call live tools or external APIs from benchmark runs.
-9. Label mock runs as mock. Report format-compliance and empty-state failures; don't hide them.
-10. With any result, state the model size, quantization, device, seed, sample size, subset,
-    metric and abstention rate.
-11. Compare strategies only on identical frozen sessions and seeds, and never present pilot
-    results as leaderboard evidence.
+8. **Judging:** a separate non-self judge for AdaMem, and the official AMA judge.
+9. **Deferred:** a tie margin in comparisons and Read labels, significance gating in
+   `analyze_locomo.py`.
+10. **Later phases:** Read-MLP, Write-Back-MLP and Importance-scorer training, the adaptive
+    selector or router, and heterogeneous memory sessions.

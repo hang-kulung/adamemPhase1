@@ -23,6 +23,7 @@ reading; they are never passed on a command line.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -42,13 +43,18 @@ from llm.remote_backend import RemoteBackendError, RemoteClient, load_dotenv
 
 ENV_PATH = ROOT / ".env"
 NOTEBOOK = ROOT / "remote" / "Qwen_Processor_HF.ipynb"
-UPLOADS = ["llm/__init__.py", "llm/qwen_wrapper.py", "remote/__init__.py", "remote/qwen_server.py"]
+# Code + config the server needs, plus the fine-tuned MEM1 adapter (weights/best_adapter, ~170 MB,
+# uploaded once per VM). The base model is downloaded on the VM by the notebook.
+ADAPTER_DIR = "weights/best_adapter"
+UPLOADS = ["llm/__init__.py", "llm/qwen_wrapper.py", "llm/model_spec.py", "llm/agent_models.py",
+           "remote/__init__.py", "remote/qwen_server.py", "configs/agent_models.yaml"] + sorted(
+    str(f.relative_to(ROOT)) for f in (ROOT / ADAPTER_DIR).glob("*") if f.is_file())
 REMOTE_REPO = "/content/adamem"
 RUNS_DIR = Path(os.environ.get("ADAMEM_RUNS_DIR") or ROOT / "remote" / "runs")  # executed notebooks + state (gitignored)
 STATE_PATH = RUNS_DIR / "session.json"
 WATCHDOG_LOG = RUNS_DIR / "watchdog.log"
 FORWARDED = ["TAILSCALE_AUTH_KEY", "ADAMEM_REMOTE_TOKEN", "ADAMEM_REMOTE_PORT", "ADAMEM_TAILSCALE_HOSTNAME",
-             "ADAMEM_PRELOAD_SPEC", "ADAMEM_PRELOAD_EMBEDDER", "ADAMEM_SELF_TEST", "ADAMEM_DEADLINE_EPOCH"]
+             "ADAMEM_PRELOAD_MODEL", "ADAMEM_PRELOAD_SPEC", "ADAMEM_PRELOAD_EMBEDDER", "ADAMEM_SELF_TEST", "ADAMEM_DEADLINE_EPOCH"]
 
 
 # --- small helpers -----------------------------------------------------------
@@ -268,11 +274,42 @@ def set_provisioning(flag: bool) -> None:
     write_state(state)
 
 
+UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024   # Colab's contents API rejects large single uploads (HTTP 400)
+
+
+def upload_file(name: str, local: Path, remote: str) -> None:
+    """Upload one file; files above UPLOAD_CHUNK_BYTES go up in parts that are joined on the VM
+    and checked against the local SHA-256."""
+    size = local.stat().st_size
+    if size <= UPLOAD_CHUNK_BYTES:
+        run_colab("upload", "-s", name, str(local), remote, capture=True)
+        return
+    digest = hashlib.sha256(local.read_bytes()).hexdigest()
+    parts = []
+    with tempfile.TemporaryDirectory(prefix="adamem_upload_") as tmp, local.open("rb") as f:
+        index = 0
+        while chunk := f.read(UPLOAD_CHUNK_BYTES):
+            part = Path(tmp) / f"part{index:03d}"
+            part.write_bytes(chunk)
+            remote_part = f"{remote}.part{index:03d}"
+            run_colab("upload", "-s", name, str(part), remote_part, capture=True)
+            parts.append(remote_part)
+            index += 1
+    join = (f"import hashlib, os\nparts = {parts!r}\nwith open({remote!r}, 'wb') as out:\n"
+            f"    for p in parts:\n        out.write(open(p, 'rb').read())\n        os.remove(p)\n"
+            f"got = hashlib.sha256(open({remote!r}, 'rb').read()).hexdigest()\n"
+            f"assert got == {digest!r}, f'sha256 mismatch after upload: {{got}}'\n"
+            f"print('joined', {remote!r}, os.path.getsize({remote!r}), 'bytes, sha256 ok')\n")
+    out = run_colab("exec", "-s", name, input=join, capture=True)
+    print(f"[up] {local.relative_to(ROOT)}: {len(parts)} parts, {out.stdout.strip().splitlines()[-1]}",
+          flush=True)
+
+
 def provision_notebook(name: str, deadline: float) -> None:
     dirs = sorted({str(Path(REMOTE_REPO) / Path(f).parent) for f in UPLOADS})
     run_colab("exec", "-s", name, input=f"import os\nfor d in {dirs!r}: os.makedirs(d, exist_ok=True)\n")
     for rel in UPLOADS:
-        run_colab("upload", "-s", name, str(ROOT / rel), f"{REMOTE_REPO}/{rel}", capture=True)
+        upload_file(name, ROOT / rel, f"{REMOTE_REPO}/{rel}")
     print(f"[up] uploaded {len(UPLOADS)} repository files to {REMOTE_REPO}", flush=True)
     print_browser_link(name)
 

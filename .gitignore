@@ -9,6 +9,7 @@ __pycache__/
 *.so
 .Python
 build/
+weights/
 develop-eggs/
 dist/
 downloads/

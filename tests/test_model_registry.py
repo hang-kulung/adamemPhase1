@@ -66,7 +66,6 @@ class ModelRegistryTests(unittest.TestCase):
                          "Qwen/Qwen2.5-7B")
         self.assertIn("contract_file", metadata["referenced_files"])
         self.assertIn("prompt:tuned", metadata["referenced_files"])
-        self.assertIn("prompt:base_instructed", metadata["referenced_files"])
 
     def test_legacy_config_keeps_one_shared_backend(self):
         config = {"model": {"generation_backend": "mock"},

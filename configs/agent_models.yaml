@@ -1,0 +1,50 @@
+# Phase 1 agents and the model each one runs on.
+#
+# MEM1 runs on the fine-tuned model (base Qwen2.5-7B + our LoRA adapter, SFT run 3 best
+# checkpoint). RAG and Episodic run on the plain base Qwen2.5-7B. Both are 4-bit NF4 so they
+# fit a Colab T4; only one is loaded at a time (switching reloads from the VM's disk).
+#
+# Used by the agent entry points (entrypoints/) and by the Colab notebook preload.
+
+models:
+  qwen25_7b_base:
+    hf_name: Qwen/Qwen2.5-7B
+    adapter_path: null
+    quantization: 4bit
+    dtype: float16
+    device: cuda
+    attn_implementation: sdpa
+    prompt_format: raw
+  mem1_qwen25_7b_lora:
+    hf_name: Qwen/Qwen2.5-7B
+    adapter_path: weights/best_adapter   # relative to the repo root (local and on the VM)
+    quantization: 4bit
+    dtype: float16
+    device: cuda
+    attn_implementation: sdpa
+    prompt_format: raw
+
+embedding:            # RAG / Episodic retrieval, computed by the same Colab server
+  backend: remote
+  model: BAAI/bge-small-en-v1.5
+
+agents:
+  mem1:
+    model: mem1_qwen25_7b_lora
+    contract_file: configs/mem1_contract.yaml
+    max_new_tokens: 512
+    is_state_max_tokens: 512
+    temperature: 0.0
+  rag:
+    model: qwen25_7b_base
+    top_k: 5
+    max_new_tokens: 128
+    temperature: 0.0
+  episodic:
+    model: qwen25_7b_base
+    top_k: 5
+    reflection_interval_turns: 5
+    retrieval_weights: {recency: 0.34, relevance: 0.33, importance: 0.33}
+    max_new_tokens: 128
+    reflection_max_new_tokens: 200
+    temperature: 0.0
