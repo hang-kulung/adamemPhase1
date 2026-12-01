@@ -32,6 +32,7 @@ from labeling.read_mlp_labels import generate_read_mlp_dataset
 from labeling.write_mlp_labels import generate_write_mlp_dataset
 from llm.model_registry import (attach_model_registry_metadata, build_model_routing,
                                 load_model_registry)
+from runner.agent_runs import existing_strategy_runs, freeze_sessions, resolve_model
 from runner.experiment_runner import run_phase1
 
 
@@ -54,6 +55,12 @@ def main() -> None:
     parser.add_argument("--num-episodes", type=int, default=None,
                         help="override benchmark.num_episodes")
     parser.add_argument("--output-dir", help="explicit run folder instead of a new outputs/<name>__<timestamp>")
+    parser.add_argument("--strategy", choices=("rag", "episodic", "mem1"),
+                        help="run only this strategy (may be added to an existing --output-dir)")
+    parser.add_argument("--resume", action="store_true",
+                        help="with --strategy: continue an interrupted strategy run in --output-dir (reuses finished sessions and turn checkpoints)")
+    parser.add_argument("--raw-only", action="store_true",
+                        help="write only the raw run folders (no comparisons, SQLite index or label datasets)")
     args = parser.parse_args()
 
     config_path = _resolve_path(args.config)
@@ -65,6 +72,9 @@ def main() -> None:
         config.setdefault("evaluation", {})["judge"] = {"enabled": False, "kind": "none", "config": None}
     if args.num_episodes is not None:
         config["benchmark"]["num_episodes"] = args.num_episodes
+    if args.strategy:
+        config["strategies"] = [args.strategy]
+    resolve_model(config, args.strategy, mock=args.mock)
 
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
@@ -88,7 +98,14 @@ def main() -> None:
     experiments_root = _resolve_path(config["paths"]["experiments_root"])
     datasets_root = _resolve_path(config["paths"]["datasets_root"])
     db_path = _resolve_path(config["paths"]["db_path"])
-    _refuse_overwrite([experiments_root / "raw", datasets_root, db_path])
+    if args.strategy:
+        existing = [] if args.resume else existing_strategy_runs(
+            experiments_root, "ama_bench", [s.session_id for s in sessions], [args.strategy], config["pilot"]["seeds"])
+        if existing:
+            raise SystemExit("Refusing to overwrite existing AMA strategy runs:\n  " + "\n  ".join(existing))
+        freeze_sessions(experiments_root, [s.session_id for s in sessions], "ama_bench")
+    else:
+        _refuse_overwrite([experiments_root / "raw", datasets_root, db_path])
     write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="started")
     print(f"[ama_bench] run folder: {run_dir}")
     manifest_path = experiments_root / "ama_episode_manifest.json"
@@ -118,7 +135,8 @@ def main() -> None:
             return EpisodicAgent(routing.for_agent(strategy), embedder, params["reflection_interval_turns"],
                                  params["retrieval_weights"], params["top_k"], answer_tokens,
                                  temperature, params.get("reflection_max_new_tokens", 200),
-                                 params.get("importance"), config["benchmark"]["name"])
+                                 importance_config=params.get("importance"),
+                                 benchmark=config["benchmark"]["name"])
         if strategy == "mem1":
             params = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), params,
@@ -129,6 +147,7 @@ def main() -> None:
     comparisons = run_phase1(
         sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
         experiments_root, config, config_hash, config["tool_mode"]["strict"],
+        write_comparisons=not (args.strategy or args.raw_only), resume=args.resume and bool(args.strategy),
         judge_llm=routing.for_role("judge"))
 
     failures = []
@@ -145,11 +164,12 @@ def main() -> None:
         print(f"  {comparison['session_id']}: " + "  ".join(cells) +
               f" -> winner={comparison['winner']}")
 
-    build_index(experiments_root, db_path)
-    print("\n[ama_bench] datasets:")
-    print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
-    print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
-    print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
+    if not args.raw_only:
+        build_index(experiments_root, db_path)
+        print("\n[ama_bench] datasets:")
+        print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
+        print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
+        print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
     write_run_info(run_dir, config, args.config, config_hash, mock=args.mock,
                    status="failed" if failures else "completed",
                    extra={"failed_strategy_runs": len(failures)})

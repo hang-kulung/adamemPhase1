@@ -69,10 +69,13 @@ def test_unclosed_answer_is_flagged_not_repaired():
     assert "<memories>\n(no memories found)\n</memories>" in gen.prompt
 
 
-def test_query_instruction_goes_into_the_user_block():
+@pytest.mark.parametrize("cls", [RAGAgent, EpisodicAgent])
+def test_benchmark_rule_follows_the_agent_system_prompt(cls):
     rule = "If facts conflict, use the newest fact."
-    gen = RAGAgent(Scripted(["x</output>"]), SimpleEmbedder(16)).generate(_query(query_instruction=rule), "m")
-    assert f"<user>\nWhat is the value?\n\n{rule}\n</user>" in gen.prompt
+    agent = cls(Scripted(["x</output>"]), SimpleEmbedder(16))
+    gen = agent.generate(_query(benchmark_rule=rule), "m")
+    assert gen.prompt.startswith(f"<system>\n{agent.system_prompt}\n\n{rule}\n</system>\n\n")
+    assert "<user>\nWhat is the value?\n</user>" in gen.prompt
 
 
 def test_reflection_is_stored_only_when_the_tag_closes():

@@ -3,7 +3,9 @@
 Runs on the fine-tuned model (base Qwen2.5-7B + LoRA) with the exact SFT input layout and
 system prompt (configs/mem1_contract.yaml, agents/mem1/prompts/instruction_tuned.md).
 
-Ingest turn : the observation arrives as the result of a host-executed `read_observation`
+Every call  : a benchmark rule (turn metadata "benchmark_rule", MAB/AMA) is appended to the
+              system block after the SFT prompt.
+Ingest turn : <user> = the fixed ingest instruction (prompts/ingest_user.txt); the observation arrives as the result of a host-executed `read_observation`
               call (the host writes both the <tool_call> and the <tool_result>). The model
               returns <IS>...</IS> plus one of <tool_call>/<output>; MEM1 keeps the new <IS>.
               Anything after </IS> is logged and never executed.
@@ -22,6 +24,7 @@ from typing import Any, Optional
 
 from agents.base import GenerationRecord, MemoryAgent, RetrievalRecord, WriteRecord
 from agents.mem1.contract import Mem1Contract
+from agents.prompting import BENCHMARK_RULE_KEY
 from llm.qwen_wrapper import LLMBackend
 from schema.task_session import Turn
 
@@ -79,20 +82,12 @@ class MEM1Agent(MemoryAgent):
     def _ingest_values(self, turn: Turn) -> tuple[dict[str, Any], str]:
         data = self.contract.data
         ingest = data["ingest"]
-        user_text = self.contract.ingest_user_text()
-        observation = turn.observation
-        prefix = ingest.get("task_header_prefix", "")
-        separator = ingest.get("task_header_separator", "\n\n")
-        if self.benchmark == ingest.get("task_header_benchmark") and prefix and observation.startswith(prefix):
-            task, marker, rest = observation[len(prefix):].partition(separator)
-            if marker:
-                user_text, observation = task.strip(), rest
         tool = self.contract.observation_tool()
         bindings = data["input_sources"]
-        values = {ingest["user_source"]: user_text,
+        values = {ingest["user_source"]: self.contract.ingest_user_text(),
                   bindings["tools"]: {"tools": [tool]},
                   bindings["state"]: self._is_state,
-                  bindings["tool_result"]: [self.contract.make_tool_result(observation)]}
+                  bindings["tool_result"]: [self.contract.make_tool_result(turn.observation)]}
         return values, self.contract.tool_call_text(tool["name"], {})
 
     def _query_values(self, turn: Turn) -> dict[str, Any]:
@@ -125,11 +120,13 @@ class MEM1Agent(MemoryAgent):
         return result
 
     def _generate(self, turn: Turn, mode: str) -> GenerationRecord:
+        rule = turn.metadata.get(BENCHMARK_RULE_KEY)
         if mode == "ingest":
             values, previous_call = self._ingest_values(turn)
-            prompt = self.contract.render(values, mode="ingest", previous_tool_call=previous_call)
+            prompt = self.contract.render(values, mode="ingest", previous_tool_call=previous_call,
+                                          system_rule=rule)
         else:
-            prompt = self.contract.render(self._query_values(turn), mode="query")
+            prompt = self.contract.render(self._query_values(turn), mode="query", system_rule=rule)
         generated = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
         diagnostics = self._diagnostics(generated.response, mode)
         trained_len = self.contract.data["generation"].get("trained_max_seq_len")

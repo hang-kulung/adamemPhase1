@@ -1,0 +1,66 @@
+# AdaMem Phase 1 - MemoryAgentBench on the Phase 1 agent models (preliminary run).
+# Same session selection as configs/phase1_mab_remote_sample.yaml; only the model block, the token budgets
+# and the paths differ. The model comes from configs/agent_models.yaml for each strategy:
+#   mem1          -> base Qwen2.5-7B + LoRA weights/best_adapter (SFT layout, raw text)
+#   rag, episodic -> plain base Qwen2.5-7B (tagged prompt, prefilled <output>, raw text)
+# so every run covers ONE strategy (--strategy). Run all benchmarks, MEM1 first, with
+#   python scripts/run_agent_benchmarks.py
+# Hidden states and any judge use the same model as the strategy being run.
+experiment:
+  name: adamem_phase1_mab_agents
+  version: agents
+model:
+  source: agent_models      # resolved per strategy by runner/agent_runs.py
+  temperature: 0.0
+  max_new_tokens: 256       # RAG/Episodic answer budget (generation stops at </output>)
+strategies:
+- rag
+- episodic
+- mem1
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+  backend: remote
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 200
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 1024      # <IS> + answer; generation stops at the end-of-text token
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: memoryagentbench
+  data_path: benchmarks/memoryagentbench/data/Conflict_Resolution.parquet
+  subsets:
+  - fc_sh
+  context_lengths:
+  - 6000
+  chunk_tokens: 4096        # full upstream chunk size for every strategy
+  num_contexts: null
+  max_questions: 10
+  window_seed: 1337
+  session_ids:
+  - mab_fc_sh_6k_r4
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+pilot:
+  seeds:
+  - 1337
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs   # outputs/<benchmark>__agents[__mock]__<timestamp>/
+versions:
+  prompt_version: agents_v1
+  evaluation_version: mab_match_v1
+  labeling_version: label_v2

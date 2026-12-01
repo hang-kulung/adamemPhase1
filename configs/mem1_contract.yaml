@@ -89,12 +89,13 @@ tool_result_block:
 # Ingest: each observation reaches MEM1 as the result of a host-executed read. The host writes
 # the <tool_call> and the <tool_result>; the model only rewrites <IS>. Whatever the model emits
 # after </IS> (a tool call or an output) is logged and never executed.
+# <user> on every ingest turn is the fixed text in prompts/ingest_user.txt, for every benchmark
+# (an AMA episode's "Task: ..." line stays inside the observation it came with).
+# A benchmark rule (turn metadata "benchmark_rule", MAB and AMA) is appended to the system block
+# after the SFT prompt, on ingest and query turns alike.
 ingest:
   user_source: user
   user_text_file: ingest_user.txt
-  task_header_benchmark: ama_bench   # AMA episodes start with "Task: ...": that text becomes <user>
-  task_header_prefix: "Task: "
-  task_header_separator: "\n\n"
   observation_tool:
     name: read_observation
     description: Read the next observation of this session.

@@ -32,19 +32,19 @@ agents:
   mem1:
     model: mem1_qwen25_7b_lora
     contract_file: configs/mem1_contract.yaml
-    max_new_tokens: 512
+    max_new_tokens: 1024
     is_state_max_tokens: 512
     temperature: 0.0
   rag:
     model: qwen25_7b_base
     top_k: 5
-    max_new_tokens: 128
+    max_new_tokens: 256
     temperature: 0.0
   episodic:
     model: qwen25_7b_base
     top_k: 5
     reflection_interval_turns: 5
     retrieval_weights: {recency: 0.34, relevance: 0.33, importance: 0.33}
-    max_new_tokens: 128
+    max_new_tokens: 256
     reflection_max_new_tokens: 200
     temperature: 0.0

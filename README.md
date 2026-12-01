@@ -21,11 +21,11 @@ data and all results stay on your machine.
 Only one model is loaded at a time; each agent has its own entry point that checks (and on
 request switches) the model on Colab. See [2.5](#25-run-the-agents-and-the-benchmarks).
 
-> Status: the three agents, their prompts and the two-model Colab server are implemented and
-> tested with mock models. **No real run on the fine-tuned model has been made yet.** The
-> benchmark runners have **not** been rewired to the new agent/model setup (next stage), so
-> their existing configs still describe the older Instruct-model setup. See
-> [Current state](#6-current-state).
+> Status: the three agents, their prompts and the two-model Colab server are implemented; one
+> demo session has been run on the real models. The benchmarks run on the same agent models
+> through `configs/phase1_<benchmark>_agents.yaml` and `scripts/run_agent_benchmarks.py`
+> (tested with mock models; no real benchmark run yet). The older `*_remote_*` benchmark configs
+> still describe the Instruct-model setup. See [Current state](#6-current-state).
 
 ---
 
@@ -268,8 +268,42 @@ python scripts/infer_episodic.py                                 # same, with re
   `+ text` adds a memory while asking.
 - All three check the Colab model like the entry points and accept `--mock`.
 
-**Benchmarks.** The benchmark runners below still use their existing configs (model registry,
-Qwen2.5-7B-Instruct). Connecting them to the per-agent models is the next stage.
+**Benchmarks on the agent models.** `scripts/run_agent_benchmarks.py` runs every benchmark for
+MEM1 (fine-tuned model), then for RAG, then for Episodic (base model), so Colab loads each model
+once. Each step is a normal benchmark runner with `configs/phase1_<benchmark>_agents.yaml`,
+`--strategy`, `--raw-only` and a shared `--output-dir`:
+
+```bash
+python scripts/run_agent_benchmarks.py --mock                   # plumbing only, no Colab
+python scripts/run_agent_benchmarks.py                          # all 4 benchmarks x 3 strategies
+python scripts/run_agent_benchmarks.py --strategies mem1 --benchmarks locomo ama
+python scripts/run_agent_benchmarks.py --stamp <YYYYMMDD-HHMMSS> --strategies rag episodic
+                                                                # add strategies to earlier folders
+# one step by hand (what the driver runs):
+python scripts/run_locomo.py --config configs/phase1_locomo_agents.yaml --strategy mem1 \
+    --output-dir outputs/locomo__agents__<stamp> --raw-only
+```
+
+- Results: one folder per benchmark, `outputs/<benchmark>__agents[__mock]__<stamp>/`, with all
+  three strategies under `raw/<benchmark>/<session>/<strategy>/seed<seed>/`, a manifest,
+  `agent_run_sessions.json` (every strategy must select the same sessions), `logs/<strategy>.log`
+  and `run_info.json` (`runs.<strategy>` records each strategy's model, adapter hash, budget,
+  config hash and status).
+- `--raw-only`: no comparisons, SQLite index or label datasets; build them later from `raw/`.
+- A strategy already completed in a folder is skipped, so re-running with the same `--stamp`
+  continues. A failed step is reported and the driver moves on.
+- `model: {source: agent_models}` in a config makes the runner take the model for `--strategy`
+  from `configs/agent_models.yaml` (`runner/agent_runs.py`); such configs need `--strategy`.
+- Budgets: RAG/Episodic answers 256 new tokens (they stop at `</output>`), MEM1 1024 (stops at
+  end-of-text), Episodic reflections 200.
+- Benchmark rules (MAB conflict rule, AMA answer-detail rule) go into every agent's system block,
+  after its own system prompt (section 4.3).
+- AdaMem: `evaluation.judge_model: deferred` skips the LLM judge during the run; the saved
+  success is the deterministic match, marked `judge_deferred`, until a separate judge pass.
+- Hidden states come from the model of the strategy being run (MEM1: fine-tuned; RAG/Episodic:
+  base), so they are not comparable across strategies yet.
+
+**Older benchmark configs** (all strategies on one Instruct model, chat template):
 
 ```bash
 # Older setup: all strategies on Qwen2.5-7B-Instruct 4-bit (remote)
@@ -501,7 +535,8 @@ Runner invariants:
   - every 5 stored turns the LLM writes a reflection, which is stored as an episode. It is stored
     **only** when the model closes its `<output>` tag with text; otherwise the failure is logged
     and nothing is stored;
-  - importance is a **constant placeholder** (5.0 for episodes, 6.0 for reflections);
+  - importance is the **heuristic** score (1–10) by default (`agents/episodic/importance.py`);
+    `episodic.importance.mode` can set `constant` (5.0 episodes / 6.0 reflections) or `none`;
   - retrieval scores `0.34·recency + 0.33·relevance + 0.33·importance`, with each component
     min-max normalized **over that query's candidates**.
 - **MEM1** (`agents/mem1/agent.py`): one compact `<IS>` state rewritten after every ingest. Queries
@@ -512,11 +547,11 @@ ordinary-token tags, and the prompt ends with an open `<output>` tag:
 
 ```text
 <system>
-{agents/rag/prompts/system.md or agents/episodic/prompts/system.md}
+{agents/rag/prompts/system.md or agents/episodic/prompts/system.md}[\n\n{benchmark rule}]
 </system>
 
 <user>
-{question}[\n\n{benchmark answer rule, if the turn has one}]
+{question}
 </user>
 
 <memories>
@@ -532,6 +567,8 @@ ordinary-token tags, and the prompt ends with an open `<output>` tag:
   unchanged.
 - An answer that never closes the tag is kept as-is and flagged `closed_tag=false`; it is never
   repaired.
+- A benchmark rule (turn metadata `benchmark_rule`, set on every MAB and AMA turn) is appended
+  to the system block after a blank line. MEM1 does the same after its SFT prompt.
 - Each system prompt contains one made-up worked example showing the format and the
   `No information available` answer. Reflections use `agents/episodic/prompts/reflection_system.md`
   with an `<episodes>` block.
@@ -565,17 +602,21 @@ ordinary-token tags, and the prompt ends with an open `<output>` tag:
     before a re-sent `<tool_call>`, reproducing a quirk of the training pipeline. The renderer
     reproduces all 1,699 SFT training/validation inputs byte for byte
     (`scripts/checks/check_mem1_render_vs_sft.py`).
-  - **Ingest turn.** The observation arrives as the result of a host-executed `read_observation`
+  - **Ingest turn.** `<user>` is the fixed text in `agents/mem1/prompts/ingest_user.txt`
+    ("Remember the facts in this conversation; you will be asked questions about it later.") on
+    every benchmark. The observation arrives as the result of a host-executed `read_observation`
     call: the host writes both the `<tool_call>` and the `<tool_result>`. MEM1 keeps the new
     `<IS>`. A tool call or output after it is logged and never executed.
+  - **Benchmark rule.** On MAB and AMA turns the benchmark rule is appended to the system block
+    after the SFT prompt (ingest and query); elsewhere the system block is the SFT prompt alone.
   - **Query turn.** `<user>` is the question, with `{"tools":[]}`, `{}` context and the current
     `<IS>`. The answer comes from `<output>`. The generated state is discarded. A tool call here
     is a format failure, because Phase 1 has no agent loop.
   - **Validation.** Strict and lenient validators check every reply. A reply without exactly one
     non-empty `<IS>` keeps the previous state.
 - **Model registry** (`llm/model_registry.py`, `models_file:` in a benchmark config): the older
-  per-role routing used by the existing benchmark configs. It will be replaced when the benchmarks
-  move to `configs/agent_models.yaml`.
+  per-role routing used by the older benchmark configs. The `*_agents` benchmark configs use
+  `model: {source: agent_models}` instead (`runner/agent_runs.py`).
 - **MEM1 pre-flight** checks contract compliance over frozen benchmark selections and writes
   reports to `outputs/mem1_preflight__<profile>[__mock]__<timestamp>/`
   (`python scripts/preflight_mem1.py --mock`).
@@ -609,10 +650,10 @@ ordinary-token tags, and the prompt ends with an open `<output>` tag:
 
 | Benchmark | Loader / runner | Configs | What a session is |
 |---|---|---|---|
-| LoCoMo | `benchmarks/locomo.py`, `scripts/run_locomo.py` (`--num-windows`, `--strategy`, `--baseline-root <run folder>`, `--output-dir`) | `phase1_locomo_dev`, `_15b`, `_mem1_15b_pilot`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | a window of consecutive dialogue sessions as ingest turns, then the questions whose evidence lies in the window (categories 1–4; adversarial category 5 excluded) |
-| Custom AdaMem | `benchmarks/adamem.py`, `scripts/run_adamem.py` (`--subset main\|pilot`, `--session-ids`, `--output-dir`) | `phase1_adamem_dev`, `_main`, `_mem1_7b` | each task is its own episode: the conversation prefix up to `evaluation_turn`, then one query (main set: 646 tasks from 50 sessions; pilot: 5 sessions × 5 tasks) |
-| MemoryAgentBench | `benchmarks/memoryagentbench.py`, `scripts/run_mab.py` (`--num-contexts`, `--resume` + `--output-dir`) | `phase1_mab_dev`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | FactConsolidation context split into upstream 4096-token chunks (tiktoken gpt-4o-mini), then up to 10 questions; single- and multi-hop subsets at 6K and 32K |
-| AMA-Bench | `benchmarks/ama_bench.py`, `scripts/run_ama.py` (`--num-episodes`, `--output-dir`) | `phase1_ama_dev`, `_cpu_smoke`, `_mem1_7b`, `_remote_sample`, `_remote_sample_r2`, `_remote_tunedprompt` | one serialized trajectory step per ingest turn, then A–D QA pairs; TEXT2SQL and WEB; episodes under 32,768 tokens |
+| LoCoMo | `benchmarks/locomo.py`, `scripts/run_locomo.py` (`--num-windows`, `--strategy`, `--baseline-root <run folder>`, `--output-dir`, `--raw-only`) | `phase1_locomo_agents`, `_dev`, `_15b`, `_mem1_15b_pilot`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | a window of consecutive dialogue sessions as ingest turns, then the questions whose evidence lies in the window (categories 1–4; adversarial category 5 excluded) |
+| Custom AdaMem | `benchmarks/adamem.py`, `scripts/run_adamem.py` (`--subset main\|pilot`, `--session-ids`, `--strategy`, `--output-dir`, `--raw-only`) | `phase1_adamem_agents`, `_dev`, `_main`, `_mem1_7b` | each task is its own episode: the conversation prefix up to `evaluation_turn`, then one query (main set: 646 tasks from 50 sessions; pilot: 5 sessions × 5 tasks) |
+| MemoryAgentBench | `benchmarks/memoryagentbench.py`, `scripts/run_mab.py` (`--num-contexts`, `--resume` + `--output-dir`, `--strategy`, `--raw-only`) | `phase1_mab_agents`, `_dev`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | FactConsolidation context split into upstream 4096-token chunks (tiktoken gpt-4o-mini), then up to 10 questions; single- and multi-hop subsets at 6K and 32K |
+| AMA-Bench | `benchmarks/ama_bench.py`, `scripts/run_ama.py` (`--num-episodes`, `--strategy`, `--output-dir`, `--raw-only`) | `phase1_ama_agents`, `_dev`, `_cpu_smoke`, `_mem1_7b`, `_remote_sample`, `_remote_sample_r2`, `_remote_tunedprompt` | one serialized trajectory step per ingest turn, then A–D QA pairs; TEXT2SQL and WEB; episodes under 32,768 tokens |
 
 ### 5.1 Custom AdaMem data format
 
@@ -664,7 +705,8 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
 ### 5.3 AMA-Bench notes
 
 - Trajectory steps are serialized exactly as upstream (`Step N: / Action: / Observation:`). The
-  task description is a header on the first ingest turn.
+  task description is a header on the first ingest turn (for MEM1 it stays inside that
+  observation; MEM1's `<user>` is the fixed ingest text).
 - Episodes are selected by Qwen-tokenizer length below `max_total_tokens` (32,768), with a
   per-domain round-robin. Source records are never truncated.
 - Question types: A recall, B causal inference, C state updating, D state abstraction.
@@ -690,14 +732,16 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
 - All four benchmark adapters, with their evaluators, analysis scripts and configs.
 - Remote GPU execution: Colab T4 server, Tailscale networking and `.env` configuration; a reusable
   VM with an 8-hour auto-stop, a live browser link, and a connection check.
-- Tests: all pass except the 3 in `tests/test_adamem.py`, which need the private AdaMem data.
+- Benchmark runs on the agent models: `configs/phase1_<benchmark>_agents.yaml` and
+  `scripts/run_agent_benchmarks.py` (MEM1 → RAG → Episodic, raw outputs only). Checked in mock
+  mode by `scripts/checks/check_benchmark_agent_io.py`.
+- Tests: all pass (the private AdaMem data is in `benchmarks/adamem/data/`).
 
 **Not available yet**
 
-- **No real run of the new setup.** The fine-tuned model has not been served from Colab yet, and
-  4-bit inference has not been compared with the fp16 evaluation from training.
-- **Benchmarks are not yet connected** to the per-agent models. Their runners and configs still
-  use the model registry and Qwen2.5-7B-Instruct.
+- **No real benchmark run on the agent models yet.** Only the demo session has been run on the
+  real models, and 4-bit inference has not been compared with the fp16 evaluation from training
+  (`scripts/checks/check_adapter_parity.py` exists but has not been run).
 - The custom AdaMem data. It is private and not downloaded by `scripts/download_data.py`.
 - Multi-seed or benchmark-wide runs.
 
@@ -717,14 +761,17 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
 - **MEM1 input length.** Every SFT example had at most 2,048 tokens. Longer inputs (for example
   4,096-token MAB chunks) are outside the trained range; MEM1 generations record
   `over_trained_length`.
-- **Benchmark answer rules.** MAB/AMA `query_instruction` reaches the RAG/Episodic `<user>`
-  block but not MEM1, whose contract has no slot for it yet.
+- **Benchmark rules in MEM1's system block.** Appending the MAB/AMA rule after the SFT prompt
+  makes MEM1's system block differ from training on those two benchmarks.
+- **Hidden states differ by strategy** in agent-model runs (fine-tuned vs base model), so they
+  are not yet comparable across strategies.
 - **4-bit inference.** Both models run 4-bit NF4 with fp16 compute on a T4. Training was fp16.
   This must be disclosed with results.
-- **Episodic scoring.** Importance is constant, and per-query min-max normalization can distort
-  rankings. Treat Episodic comparisons as confounded until this is audited.
-- **Judges and metrics.** Custom AdaMem uses an LLM judge (with the current benchmark configs,
-  the same backbone as the agent), which risks bias and parse failures. AMA uses a lexical proxy,
+- **Episodic scoring.** Importance is a heuristic score, and per-query min-max normalization can
+  distort rankings. Treat Episodic comparisons as confounded until this is audited.
+- **Judges and metrics.** Custom AdaMem uses an LLM judge (with the older benchmark configs, the
+  same backbone as the agent), which risks bias and parse failures; the `_agents` config defers
+  it, so its saved success is only the deterministic match until a judge pass is added. AMA uses a lexical proxy,
   and its official judge (`scripts/judge_ama.py`) is off by default. Metrics differ by benchmark,
   so success rates are not comparable across benchmarks.
 - **Evidence annotations.** MAB and AMA have no gold evidence positions. MEM1 evidence and graph
@@ -740,17 +787,12 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
 
 In priority order:
 
-1. **First real runs:** serve both models on Colab, check 4-bit generation against the fp16
-   training evaluation, then run each agent on the demo session.
-2. **Benchmarks:** decide how each benchmark maps onto the agents. Points to decide:
-   - MEM1's `<user>` text on ingest and query turns;
-   - what goes into `<context>`;
-   - where MAB/AMA answer rules go for MEM1;
-   - chunk sizes against the 2,048-token training length.
-
-   Then move the benchmark runners to `configs/agent_models.yaml` and the entry points.
+1. **Preliminary benchmark runs:** `python scripts/run_agent_benchmarks.py` on Colab, then adjust
+   MEM1 (ingest text, chunk sizes against the 2,048-token training length) from the results.
+2. **AdaMem judge pass** over the saved answers with a separate judge model; hidden-state policy
+   for agent-model runs.
 3. **Agent loop (later phase):** let agents call tools (for example a memory-search tool) and feed
-   the results back until they answer. Design notes are in `implementation_plan.md`.
+   the results back until they answer.
 4. **Episodic:** audit and fix the score normalization, then re-run only Episodic against frozen
    baselines.
 5. **Accounting:** a shared pre-flight length check for every agent.

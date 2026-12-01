@@ -67,14 +67,14 @@ def test_load_builds_ingest_then_query_and_preserves_aliases():
     queries = [turn for turn in session.turns if turn.role == "query"]
     assert [turn.turn_id for turn in ingest] == ["C0000", "C0001"]
     assert [turn.observation for turn in ingest] == ["A B", "C D"]
-    assert all("query_instruction" not in turn.metadata for turn in ingest)
+    assert all("largest serial number" in turn.metadata["benchmark_rule"] for turn in ingest)
     assert [turn.turn_id for turn in queries] == ["q0000", "q0001"]
     assert all(session.turns.index(q) > session.turns.index(ingest[-1]) for q in queries)
     assert len({turn.turn_id for turn in session.turns}) == len(session.turns)
     assert queries[0].expected_answer == "sh6-gold-0"
     assert queries[0].metadata["answers"] == ["sh6-gold-0", "alias-0"]
     assert queries[0].metadata["metric"] == "mab_match"
-    assert "largest serial number" in queries[0].metadata["query_instruction"]
+    assert "largest serial number" in queries[0].metadata["benchmark_rule"]
     assert queries[0].category == "FC-single-hop"
     assert queries[0].ground_truth_evidence_turn_ids == []
     assert session.metadata["conv_id"] == queries[0].metadata["context_group_id"]

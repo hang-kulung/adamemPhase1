@@ -87,7 +87,8 @@ def build_agent(strategy: str, llm: LLMBackend, embedder, config: dict[str, Any]
     if strategy == "episodic":
         return EpisodicAgent(llm, embedder, a["reflection_interval_turns"], a["retrieval_weights"],
                              a["top_k"], a["max_new_tokens"], a["temperature"],
-                             a["reflection_max_new_tokens"])
+                             a["reflection_max_new_tokens"],
+                             importance_config=a.get("importance"), benchmark=benchmark)
     raise ValueError(f"unknown strategy {strategy!r}; expected one of {STRATEGIES}")
 
 

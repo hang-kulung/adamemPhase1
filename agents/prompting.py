@@ -6,6 +6,8 @@ so the input is plain text made of ordinary-token tags:
 
     <system>
     {agent system prompt}
+
+    {benchmark rule, only when the turn carries one (MAB, AMA)}
     </system>
 
     <user>
@@ -31,6 +33,9 @@ PROMPT_FORMAT = "tagged_prefill_v1"
 BLOCK_SEPARATOR = "\n\n"
 ANSWER_OPEN = "<output>"
 ANSWER_CLOSE = "</output>"
+# Turn metadata key holding a benchmark's answer rule (set by the MAB and AMA loaders on every
+# turn). All three agents append it to their system prompt; it never goes into <user>.
+BENCHMARK_RULE_KEY = "benchmark_rule"
 
 
 def block(tag: str, content: str) -> str:
@@ -50,11 +55,11 @@ def render(system: str, sections: Sequence[tuple[str, str]]) -> str:
     return BLOCK_SEPARATOR.join(parts) + BLOCK_SEPARATOR
 
 
-def user_text(question: str, instruction: Optional[str] = None) -> str:
-    """The question, plus a benchmark-supplied answer rule when the turn carries one."""
-    if instruction and instruction.strip():
-        return f"{question.strip()}\n\n{instruction.strip()}"
-    return question.strip()
+def system_with_rule(system: str, rule: Optional[str] = None) -> str:
+    """The agent's own system prompt, then (after a blank line) the benchmark rule, if any."""
+    if rule and rule.strip():
+        return f"{system}\n\n{rule.strip()}"
+    return system
 
 
 def generate_answer(llm: LLMBackend, prompt: str, max_new_tokens: int,

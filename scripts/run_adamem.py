@@ -28,6 +28,7 @@ from labeling.read_mlp_labels import generate_read_mlp_dataset
 from labeling.write_mlp_labels import generate_write_mlp_dataset
 from llm.model_registry import (attach_model_registry_metadata, build_model_routing,
                                 load_model_registry)
+from runner.agent_runs import existing_strategy_runs, freeze_sessions, resolve_model
 from runner.experiment_runner import run_phase1
 from scripts.analyze_adamem import write_analysis
 from agents.episodic.importance import importance_rule_metadata
@@ -40,12 +41,21 @@ def main() -> None:
     parser.add_argument("--subset", choices=("main", "pilot"), help="override configured subset")
     parser.add_argument("--session-ids", nargs="+", help="source session IDs, e.g. S001 S002")
     parser.add_argument("--output-dir", help="explicit run folder instead of a new outputs/<name>__<timestamp>")
+    parser.add_argument("--strategy", choices=("rag", "episodic", "mem1"),
+                        help="run only this strategy (may be added to an existing --output-dir)")
+    parser.add_argument("--resume", action="store_true",
+                        help="with --strategy: continue an interrupted strategy run in --output-dir (reuses finished sessions and turn checkpoints)")
+    parser.add_argument("--raw-only", action="store_true",
+                        help="write only the raw run folders (no comparisons, SQLite index, datasets or analysis)")
     args = parser.parse_args()
 
     config = yaml.safe_load((ROOT / args.config).read_text(encoding="utf-8"))
     if args.mock:
         config["model"]["generation_backend"] = "mock"
         config["embedding"]["model"] = "hash"
+    if args.strategy:
+        config["strategies"] = [args.strategy]
+    resolve_model(config, args.strategy, mock=args.mock)
     benchmark = config["benchmark"]
     subset = args.subset or benchmark["subset"]
     benchmark["subset"] = subset
@@ -61,20 +71,24 @@ def main() -> None:
     datasets_root = Path(config["paths"]["datasets_root"])
     conflicts = []
     manifest_path = experiments_root / "adamem_task_manifest.json"
-    if manifest_path.exists():
-        conflicts.append(str(manifest_path))
-    if (ROOT / config["paths"]["db_path"]).exists():
-        conflicts.append(str(ROOT / config["paths"]["db_path"]))
-    if datasets_root.exists():
-        conflicts.append(str(datasets_root))
-    for session in sessions:
-        for strategy in config["strategies"]:
-            for seed in config["pilot"]["seeds"]:
-                target = experiments_root / "raw" / "adamem" / session.session_id / strategy / f"seed{seed}"
-                if target.exists():
-                    conflicts.append(str(target))
-    if conflicts:
-        parser.error("output paths already contain results; choose a new --output-dir: " + ", ".join(conflicts[:5]))
+    if args.strategy:
+        conflicts = [] if args.resume else existing_strategy_runs(
+            experiments_root, "adamem", [s.session_id for s in sessions], [args.strategy], config["pilot"]["seeds"])
+        if conflicts:
+            parser.error("this strategy already has results in the run folder: " + ", ".join(conflicts[:5]))
+        freeze_sessions(experiments_root, [s.session_id for s in sessions], "adamem")
+    else:
+        if manifest_path.exists():
+            conflicts.append(str(manifest_path))
+        if (ROOT / config["paths"]["db_path"]).exists():
+            conflicts.append(str(ROOT / config["paths"]["db_path"]))
+        if datasets_root.exists():
+            conflicts.append(str(datasets_root))
+        conflicts += existing_strategy_runs(experiments_root, "adamem", [s.session_id for s in sessions],
+                                            config["strategies"], config["pilot"]["seeds"])
+        if conflicts:
+            parser.error("output paths already contain results; choose a new --output-dir: "
+                         + ", ".join(conflicts[:5]))
     write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="started")
     write_manifest(sessions, data_dir, manifest_path, subset)
     print(f"[adamem] run folder: {run_dir}")
@@ -94,7 +108,8 @@ def main() -> None:
             return EpisodicAgent(routing.for_agent(strategy), embedder,
                                  e["reflection_interval_turns"], e["retrieval_weights"],
                                  e["top_k"], answer_tokens, temperature, e.get("reflection_max_new_tokens", 120),
-                                 e.get("importance"), config["benchmark"]["name"])
+                                 importance_config=e.get("importance"),
+                                 benchmark=config["benchmark"]["name"])
         if strategy == "mem1":
             m = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), m,
@@ -105,17 +120,19 @@ def main() -> None:
     comparisons = run_phase1(
         sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
         experiments_root, config, config_hash, config["tool_mode"]["strict"],
+        write_comparisons=not (args.strategy or args.raw_only), resume=args.resume and bool(args.strategy),
         judge_llm=routing.for_role("judge"))
     winners = {name: sum(c["winner"] == name for c in comparisons) for name in config["strategies"]}
     print(f"[adamem] subset={subset} source_sessions={len({s.metadata['source_session_id'] for s in sessions})} "
           f"tasks={len(sessions)} config_hash={config_hash} backend={model['generation_backend']}")
     print(f"[adamem] per-task comparison winners: {winners}; ties={sum(c['winner'] == 'tie' for c in comparisons)}")
 
-    build_index(experiments_root, ROOT / config["paths"]["db_path"])
-    generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp")
-    generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp")
-    generate_importance_dataset(experiments_root, datasets_root / "importance_scorer")
-    write_analysis(experiments_root)
+    if not args.raw_only:
+        build_index(experiments_root, ROOT / config["paths"]["db_path"])
+        generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp")
+        generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp")
+        generate_importance_dataset(experiments_root, datasets_root / "importance_scorer")
+        write_analysis(experiments_root)
     failed = sum(c[s]["status"] != "EVALUATED" for c in comparisons for s in config["strategies"])
     write_run_info(run_dir, config, args.config, config_hash, mock=args.mock,
                    status="failed" if failed else "completed", extra={"failed_strategy_runs": failed})

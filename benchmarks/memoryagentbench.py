@@ -17,7 +17,9 @@ from schema.task_session import TaskSession, Turn
 
 _SOURCE = re.compile(r"^factconsolidation_(sh|mh)_(\d+)(k)$", re.IGNORECASE)
 _TOKENIZER_MODEL = "gpt-4o-mini"
-_FC_QUERY_INSTRUCTION = (
+# Benchmark rule: set on every turn (ingest and query) as metadata["benchmark_rule"]; each agent
+# appends it to its system prompt (agents/prompting.py).
+_FC_RULE = (
     "FactConsolidation rule: If facts conflict, use the fact with the largest serial number; "
     "larger serial numbers are newer."
 )
@@ -156,7 +158,7 @@ def _build_session(row: dict[str, Any], row_index: int, source: str,
     session_id = f"mab_{subset_name}_{context_len // 1000}k_r{row_index}"
     turns = [Turn(turn_id=f"C{i:04d}", task_id=None, observation=chunk,
                   role="ingest", metadata={"chunk_index": i, "context_group_id": conv_id,
-                                            "source_row_index": row_index})
+                                            "source_row_index": row_index, "benchmark_rule": _FC_RULE})
              for i, chunk in enumerate(chunks)]
 
     for qi, (question, aliases) in enumerate(zip(questions, answers)):
@@ -180,7 +182,7 @@ def _build_session(row: dict[str, Any], row_index: int, source: str,
                       "qa_index": qi, "answers": aliases, "qa_pair_id": qa_id,
                       "source": source, "source_row_index": row_index,
                       "context_group_id": conv_id,
-                      "query_instruction": _FC_QUERY_INSTRUCTION}))
+                      "benchmark_rule": _FC_RULE}))
 
     session = TaskSession(
         session_id=session_id, benchmark="memoryagentbench", task_type="factual_recall",

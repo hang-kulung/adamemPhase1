@@ -191,14 +191,12 @@ def test_optional_judge_prompt_and_parser():
     assert parse_ama_judgment("unclear") is None
 
 
-def test_ama_query_instruction_reaches_each_agent():
+def test_ama_benchmark_rule_reaches_each_agent_system_prompt():
     session = ama._build_session(_episode(10), 12, set("ABCD"), "hash")
+    assert all(turn.metadata["benchmark_rule"] == ama.AMA_RULE for turn in session.turns)
     query = next(turn for turn in session.turns if turn.role == "query")
-    instruction = query.metadata["query_instruction"]
+    rule = query.metadata["benchmark_rule"]
     llm, embedder = MockBackend(), SimpleEmbedder(8)
-    for agent in (RAGAgent(llm, embedder), EpisodicAgent(llm, embedder)):
-        prompt = agent.generate(query, "Relevant tool output").prompt
-        user_block = prompt.rsplit("<user>\n", 1)[1].split("\n</user>", 1)[0]
-        assert user_block.endswith(instruction) and user_block.startswith(query.observation)
-    # MEM1's contract input has no slot for benchmark answer rules yet (benchmark stage).
-    assert instruction not in MEM1Agent(llm).generate(query, "").prompt
+    for agent in (RAGAgent(llm, embedder), EpisodicAgent(llm, embedder), MEM1Agent(llm)):
+        system, rest = agent.generate(query, "Relevant tool output").prompt.split("</system>", 1)
+        assert system.endswith("\n\n" + rule + "\n") and rule not in rest

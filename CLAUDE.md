@@ -11,7 +11,7 @@ This repository does **not** implement the later adaptive selector, routing MLP,
 ### Strategies
 
 1. **Flat RAG** — one memory per ingest observation, BGE embeddings in real runs, hash embeddings in mock runs, top-k cosine/inner-product retrieval.
-2. **Episodic** — episode store plus periodic reflections. The current importance value is a constant placeholder and Episodic retrieval normalizes candidates per query.
+2. **Episodic** — episode store plus periodic reflections. Importance is the heuristic score (1–10) by default (`episodic.importance.mode` can select `constant` or `none`); Episodic retrieval normalizes candidates per query.
 3. **MEM1** — one compact internal state rewritten after ingest, on the fine-tuned model.
 
 All stores are independent. `reset()` must start every strategy from a clean state.
@@ -127,11 +127,12 @@ MEM1 contract (`configs/mem1_contract.yaml` v1.2, `agents/mem1/contract.py`):
 
 - The system prompt `agents/mem1/prompts/instruction_tuned.md` is the SFT training prompt byte-for-byte; the loader checks its SHA-256.
 - Raw-text input (no chat template) in the SFT layout: `<system>`, `<user>`, `<tools>`, `<context>`, `<IS>`, then optionally the re-sent `<tool_call>` (four newlines after `</IS>`) and `<tool_result>`. Verified against all SFT rows by `scripts/checks/check_mem1_render_vs_sft.py`.
-- Ingest: the observation is the result of a host-executed `read_observation` call; only `<IS>` is kept and anything after it is logged, never executed.
+- Ingest: `<user>` is the fixed text in `agents/mem1/prompts/ingest_user.txt`; the observation is the result of a host-executed `read_observation` call; only `<IS>` is kept and anything after it is logged, never executed.
+- Benchmark rules (turn metadata `benchmark_rule`, set on every MAB/AMA turn) are appended to each agent's system block after its own system prompt; never to `<user>`.
 - Query: question in `<user>`, `{"tools":[]}`, `{}` context, current `<IS>`; the answer is `<output>`; the generated state is discarded.
 - Tag names and rules live in the YAML and prompt files, not in Python.
 
-The older `llm/model_registry.py` routing and the Instruct-model benchmark configs remain only until the benchmarks are moved to the agent setup.
+Benchmarks on the agent models: `configs/phase1_<benchmark>_agents.yaml` (`model: {source: agent_models}`, resolved per `--strategy` by `runner/agent_runs.py`) and `scripts/run_agent_benchmarks.py`, which runs every benchmark for MEM1, then RAG, then Episodic into one folder per benchmark with `--raw-only`. The AdaMem judge is deferred there (`evaluation.judge_model: deferred`). The older `llm/model_registry.py` routing and the Instruct-model benchmark configs are kept for the older runs.
 
 ## Environment and commands
 
@@ -177,6 +178,8 @@ Mock runs validate plumbing only. Mock answers, hash embeddings, and mock contra
 ### Real runs
 
 ```bash
+python scripts/run_agent_benchmarks.py            # agent models; needs the Colab server
+
 python scripts/run_locomo.py --config configs/phase1_locomo_dev.yaml
 python scripts/run_adamem.py --config configs/phase1_adamem_dev.yaml
 python scripts/run_mab.py --config configs/phase1_mab_dev.yaml

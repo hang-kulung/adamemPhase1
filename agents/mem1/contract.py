@@ -14,6 +14,8 @@ from typing import Any, Mapping, Optional
 
 import yaml
 
+from agents.prompting import system_with_rule
+
 
 class ContractError(ValueError):
     """The contract file or a supplied contract value is invalid."""
@@ -231,17 +233,19 @@ class Mem1Contract:
         return self.data["layout"]["block_template"].format(tag=tag, content=content)
 
     def render(self, values: Mapping[str, Any], *, mode: str,
-               previous_tool_call: Optional[str] = None) -> str:
+               previous_tool_call: Optional[str] = None, system_rule: Optional[str] = None) -> str:
         """Render the complete model input (system block included) in the SFT layout.
 
         `previous_tool_call` is the exact <tool_call>...</tool_call> text that produced the
         tool result(s) in `values`; it is placed between <IS> and the first <tool_result>.
+        `system_rule` (a benchmark rule) is appended inside the system block, after the SFT
+        prompt and a blank line; without it the system block is the SFT prompt unchanged.
         """
         if not isinstance(values, Mapping):
             raise ContractError("input values must be a mapping")
         layout = self.data["layout"]
         separator = layout["block_separator"]
-        head = [self.block(layout["system_tag"], self.system_prompt())]
+        head = [self.block(layout["system_tag"], system_with_rule(self.system_prompt(), system_rule))]
         tail: list[str] = []
         for tag in self.data["input_tags"]:
             value = self._input_value(tag, values, mode)
@@ -276,7 +280,7 @@ class Mem1Contract:
     def ingest_user_text(self) -> str:
         relative = self.data["ingest"].get("user_text_file")
         if not relative:
-            return "Process the new information."
+            return "Remember the facts in this conversation; you will be asked questions about it later."
         path = self.prompts_dir / relative
         try:
             text = path.read_text(encoding="utf-8").strip()

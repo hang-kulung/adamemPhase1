@@ -1,0 +1,64 @@
+# FULL benchmark selection (every session/window/episode the loader yields), otherwise identical to
+# configs/phase1_adamem_agents.yaml. Used by: python scripts/run_agent_benchmarks.py --full
+# AdaMem Phase 1 - custom AdaMem on the Phase 1 agent models (preliminary run).
+# Based on configs/phase1_adamem_main.yaml; the model block, the token budgets, the subset
+# (pilot), the judge (deferred) and the paths differ. The model comes from configs/agent_models.yaml for each strategy:
+#   mem1          -> base Qwen2.5-7B + LoRA weights/best_adapter (SFT layout, raw text)
+#   rag, episodic -> plain base Qwen2.5-7B (tagged prompt, prefilled <output>, raw text)
+# so every run covers ONE strategy (--strategy). Run all benchmarks, MEM1 first, with
+#   python scripts/run_agent_benchmarks.py
+# Hidden states and any judge use the same model as the strategy being run.
+experiment:
+  name: adamem_phase1_adamem_agents_full
+  version: agents_full
+model:
+  source: agent_models      # resolved per strategy by runner/agent_runs.py
+  temperature: 0.0
+  max_new_tokens: 256       # RAG/Episodic answer budget (generation stops at </output>)
+strategies:
+- rag
+- episodic
+- mem1
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+  backend: remote
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 200
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 1024      # <IS> + answer; generation stops at the end-of-text token
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: adamem
+  data_dir: benchmarks/adamem/data
+  subset: main
+  session_ids: null
+evaluation:
+  primary_metric: task_success_rate
+  # No LLM judge during the run: the saved success is the deterministic match, marked
+  # provisional (judge_deferred). Judge the saved answers afterwards with a separate model.
+  judge_model: deferred
+  deterministic_normalization: case_whitespace_punctuation_articles
+  mem1_state_token_recall: 0.7
+pilot:
+  seeds:
+  - 1337
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs   # outputs/<benchmark>__agents[__mock]__<timestamp>/
+versions:
+  prompt_version: agents_v1
+  evaluation_version: adamem_hybrid_v1
+  labeling_version: label_v2

@@ -106,5 +106,21 @@ def write_run_info(run_dir: Path, config: dict[str, Any], config_path: Path | st
         info["finished_at"] = now
     if extra:
         info.update(extra)
+    # One entry per runner invocation's strategy set, so strategies added to the same folder
+    # one at a time (each on its own model) keep their own record; the top level shows the last.
+    key = ",".join(config.get("strategies") or [])
+    run = info.setdefault("runs", {}).setdefault(key, {})
+    run.update({k: info[k] for k in ("config_hash", "command", "status")})
+    run["model"] = {k: model.get(k) for k in ("hf_name", "agent_model", "adapter_path", "adapter_sha256",
+                                              "prompt_format", "quantization", "generation_backend",
+                                              "max_new_tokens")
+                    if model.get(k) is not None}
+    if key == "mem1":   # MEM1 has its own budget; model.max_new_tokens is the RAG/Episodic one
+        run["model"]["max_new_tokens"] = config.get("mem1", {}).get("max_new_tokens")
+    run.setdefault("started_at", now)
+    if status != "started":
+        run["finished_at"] = now
+    if extra:
+        run.update(extra)
     Path(run_dir).mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(info, indent=2), encoding="utf-8")

@@ -4,6 +4,8 @@
     python scripts/run_locomo.py --mock                      # plumbing test, no model download
     python scripts/run_locomo.py                             # dev config (Qwen2.5-0.5B on CPU)
     python scripts/run_locomo.py --config configs/<your>.yaml
+    python scripts/run_locomo.py --config configs/phase1_locomo_agents.yaml --strategy mem1 \
+        --output-dir outputs/<run> --raw-only      # agent models: one strategy per run (runner/agent_runs.py)
 
 Each run writes everything to its own folder outputs/locomo__<variant>[__mock]__<timestamp>/
 (see runner/output_layout.py).
@@ -34,6 +36,7 @@ from labeling.read_mlp_labels import generate_read_mlp_dataset
 from labeling.write_mlp_labels import generate_write_mlp_dataset
 from llm.model_registry import (attach_model_registry_metadata, build_model_routing,
                                 load_model_registry)
+from runner.agent_runs import existing_strategy_runs, freeze_sessions, resolve_model
 from runner.experiment_runner import run_phase1
 from runner.output_layout import assign_output_paths, write_run_info
 
@@ -47,6 +50,10 @@ def main() -> None:
                     help="run only this strategy and leave comparison JSON untouched")
     ap.add_argument("--baseline-root", help="existing outputs/<run> folder supplying frozen windows and RAG runs")
     ap.add_argument("--output-dir", help="explicit run folder instead of a new outputs/<name>__<timestamp>")
+    ap.add_argument("--resume", action="store_true",
+                    help="with --strategy: continue an interrupted strategy run in --output-dir (reuses finished sessions and turn checkpoints)")
+    ap.add_argument("--raw-only", action="store_true",
+                    help="write only the raw run folders (no comparisons, SQLite index or label datasets)")
     args = ap.parse_args()
 
     config = yaml.safe_load(open(ROOT / args.config))
@@ -60,6 +67,7 @@ def main() -> None:
         config["embedding"]["model"] = "hash"
     if args.num_windows is not None:
         config["benchmark"]["num_windows"] = args.num_windows
+    resolve_model(config, args.strategy, mock=args.mock)
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
     importance_rule_metadata(config, ROOT)
@@ -67,7 +75,7 @@ def main() -> None:
     run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     if baseline_root and run_dir == baseline_root:
         ap.error("the run folder must differ from --baseline-root")
-    if (run_dir / "raw").exists():
+    if (run_dir / "raw").exists() and not args.strategy:
         ap.error(f"Refusing to overwrite existing run folder: {run_dir}")
     write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="started")
 
@@ -82,12 +90,12 @@ def main() -> None:
                            b.get("session_ids"))
     experiments_root = ROOT / config["paths"]["experiments_root"]
     datasets_root = ROOT / config["paths"]["datasets_root"]
-    for session in sessions:
-        if args.strategy:
-            for seed in config["pilot"]["seeds"]:
-                run_target = experiments_root / "raw" / session.benchmark / session.session_id / args.strategy / f"seed{seed}"
-                if run_target.exists():
-                    ap.error(f"Refusing to overwrite existing strategy run: {run_target}")
+    if args.strategy:
+        existing = [] if args.resume else existing_strategy_runs(
+            experiments_root, "locomo", [s.session_id for s in sessions], [args.strategy], config["pilot"]["seeds"])
+        if existing:
+            ap.error(f"Refusing to overwrite existing strategy run: {existing[0]}")
+        freeze_sessions(experiments_root, [s.session_id for s in sessions], "locomo")
     if baseline_root and args.strategy != "rag":
         for session in sessions:
             src = baseline_root / "raw" / session.benchmark / session.session_id / "rag"
@@ -119,7 +127,8 @@ def main() -> None:
             return EpisodicAgent(routing.for_agent(strategy), embedder, e["reflection_interval_turns"],
                                  e["retrieval_weights"], e["top_k"],
                                  answer_tokens, temp, e.get("reflection_max_new_tokens", 200),
-                                 e.get("importance"), config["benchmark"]["name"])
+                                 importance_config=e.get("importance"),
+                                 benchmark=config["benchmark"]["name"])
         if strategy == "mem1":
             c = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), c,
@@ -129,7 +138,8 @@ def main() -> None:
 
     comparisons = run_phase1(sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
                              experiments_root, config, config_hash, config["tool_mode"]["strict"],
-                             write_comparisons=args.strategy is None,
+                             write_comparisons=args.strategy is None and not args.raw_only,
+                             resume=args.resume and bool(args.strategy),
                              judge_llm=routing.for_role("judge"))
 
     print("\n[locomo] per-session results (success rate / mean F1):")
@@ -139,11 +149,12 @@ def main() -> None:
         outcome = "comparison skipped" if args.strategy else f"winner={c['winner']}"
         print(f"  {c['session_id']}: {cells} -> {outcome}")
 
-    build_index(experiments_root, ROOT / config["paths"]["db_path"])
-    print("\n[locomo] datasets:")
-    print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
-    print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
-    print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
+    if not args.raw_only:
+        build_index(experiments_root, ROOT / config["paths"]["db_path"])
+        print("\n[locomo] datasets:")
+        print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
+        print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
+        print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
     failed = sum(c[s]["status"] != "EVALUATED" for c in comparisons for s in config["strategies"])
     write_run_info(run_dir, config, args.config, config_hash, mock=args.mock,
                    status="failed" if failed else "completed", extra={"failed_strategy_runs": failed})

@@ -10,6 +10,7 @@ from llm.qwen_wrapper import LLMBackend
 from schema.task_session import Turn
 
 _ARTICLES = {"a", "an", "the"}
+JUDGE_DEFERRED = "deferred"   # evaluation.judge_model value: skip the LLM judge during the run
 _JUDGE_PROMPT = """Judge the answer to this memory benchmark task.
 Return only a JSON object with exactly these fields:
 {{"correct": true or false, "score": number from 0 to 1, "brief_reason": "..."}}
@@ -88,12 +89,18 @@ def score_adamem(turn: Turn, response: str, llm: LLMBackend,
         expected_short=json.dumps(md.get("expected_answer_short") or []),
         expected_reasoning=md.get("expected_reasoning") or "not supplied",
     )
-    raw = llm.generate(prompt, max_new_tokens=160, temperature=0.0).response.strip()
-    correct, score, reason, error = _parse_judge(raw)
-    judge = {"model": judge_model, "prompt": prompt, "raw_response": raw,
-             "correct": correct, "score": score, "brief_reason": reason}
-    if error:
-        judge["parse_error"] = error
+    if judge_model == JUDGE_DEFERRED:
+        # No judge during the run (evaluation.judge_model: deferred). The saved success is the
+        # deterministic match only, marked provisional; a later judge pass replaces it.
+        correct, score, reason, error = deterministic, float(deterministic), "judge deferred", None
+        judge = {"model": None, "deferred": True, "prompt": prompt}
+    else:
+        raw = llm.generate(prompt, max_new_tokens=160, temperature=0.0).response.strip()
+        correct, score, reason, error = _parse_judge(raw)
+        judge = {"model": judge_model, "prompt": prompt, "raw_response": raw,
+                 "correct": correct, "score": score, "brief_reason": reason}
+        if error:
+            judge["parse_error"] = error
     return {
         "task_success": correct,
         "answer_accuracy": score,
@@ -107,6 +114,7 @@ def score_adamem(turn: Turn, response: str, llm: LLMBackend,
             "judge_score": score,
             "judge_parse_error": error,
             "judge_model": judge_model,
+            "judge_deferred": judge_model == JUDGE_DEFERRED,
             "memory_category": md.get("memory_category"),
             "difficulty": md.get("difficulty"),
         },

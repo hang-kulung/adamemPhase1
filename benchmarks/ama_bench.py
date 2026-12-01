@@ -27,7 +27,9 @@ _CATEGORIES = {
     "C": "state_updating",
     "D": "state_abstraction",
 }
-AMA_QUERY_INSTRUCTION = (
+# Benchmark rule: set on every turn (ingest and query) as metadata["benchmark_rule"]; each agent
+# appends it to its system prompt (agents/prompting.py).
+AMA_RULE = (
     "For AMA-Bench, answer directly and concisely, but include every key fact, step, or requested item. "
     "Do not omit list items or needed details just to keep the answer to a few words."
 )
@@ -128,7 +130,7 @@ def _build_session(row: dict[str, Any], token_count: int, question_types: set[st
             turn_id=f"T{int(turn_idx):04d}", task_id=None, observation=turn_text,
             ground_truth_evidence_turn_ids=[], role="ingest",
             metadata={"turn_idx": turn_idx, "domain": domain, "task_type": task_type,
-                      "episode_id": episode_id, "source": "observation"}))
+                      "episode_id": episode_id, "source": "observation", "benchmark_rule": AMA_RULE}))
 
     query_idx = 0
     for qa in qa_pairs:
@@ -152,7 +154,7 @@ def _build_session(row: dict[str, Any], token_count: int, question_types: set[st
                       "tool_use_competency": _COMPETENCIES[qa_type],
                       "question_uuid": str(question_uuid), "domain": domain,
                       "task_type": task_type, "episode_id": episode_id,
-                      "query_instruction": AMA_QUERY_INSTRUCTION}))
+                      "benchmark_rule": AMA_RULE}))
         query_idx += 1
     if query_idx == 0:
         raise ValueError(f"AMA episode {episode_id} has no questions of the requested types")

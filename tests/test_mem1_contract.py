@@ -162,7 +162,8 @@ class Mem1ContractTests(unittest.TestCase):
         agent._is_state = "Known: Caroline."
         values, call = agent._ingest_values(Turn("l1", None, "Caroline said hello", role="ingest"))
         text = self.contract.render(values, mode="ingest", previous_tool_call=call)
-        self.assertIn("<user>\nProcess the new information.\n</user>", text)
+        self.assertIn("<user>\nRemember the facts in this conversation; you will be asked questions "
+                      "about it later.\n</user>", text)
         self.assertIn('"name":"read_observation"', text.split("</tools>")[0])
         self.assertIn("<context>\n{}\n</context>", text)
         self.assertIn('</IS>\n\n\n\n<tool_call>{"name":"read_observation","arguments":{}}</tool_call>', text)
@@ -174,8 +175,22 @@ class Mem1ContractTests(unittest.TestCase):
             Turn("ama1", None, "Task: count results\n\nStep 1:\nAction: search\nObservation: 3 rows",
                  role="ingest"))
         text = self.contract.render(values, mode="ingest", previous_tool_call=call)
-        self.assertIn("<user>\ncount results\n</user>", text)
-        self.assertIn('"text":"Step 1:\\nAction: search', text)
+        # Same fixed <user> text on every benchmark; AMA's task line stays in the observation.
+        self.assertIn("<user>\nRemember the facts in this conversation;", text)
+        self.assertIn('"text":"Task: count results\\n\\nStep 1:\\nAction: search', text)
+
+    def test_benchmark_rule_follows_the_sft_prompt_in_the_system_block(self):
+        rule = "If facts conflict, use the newest fact."
+        backend = ScriptedBackend(['<IS>s</IS><output>x</output>'] * 2)
+        agent = MEM1Agent(backend, contract=self.contract, benchmark="memoryagentbench")
+        agent.observe(Turn("c1", None, "1. A is B.", role="ingest", metadata={"benchmark_rule": rule}))
+        agent.generate(Turn("q1", "t", "What is A?", role="query", metadata={"benchmark_rule": rule}), "")
+        for prompt in backend.prompts:
+            system = prompt.split("</system>", 1)[0]
+            self.assertTrue(system.endswith(self.contract.system_prompt() + "\n\n" + rule + "\n"))
+            self.assertNotIn(rule, prompt.split("</system>", 1)[1])
+        plain = self.contract.render({"user": "q"}, mode="query")
+        self.assertTrue(plain.startswith("<system>\n" + self.contract.system_prompt() + "\n</system>"))
 
     def test_contract_ingest_query_state(self):
         backend = ScriptedBackend([

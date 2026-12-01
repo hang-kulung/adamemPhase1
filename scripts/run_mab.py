@@ -33,6 +33,7 @@ from labeling.read_mlp_labels import generate_read_mlp_dataset
 from labeling.write_mlp_labels import generate_write_mlp_dataset
 from llm.model_registry import (attach_model_registry_metadata, build_model_routing,
                                 load_model_registry)
+from runner.agent_runs import existing_strategy_runs, freeze_sessions, resolve_model
 from runner.experiment_runner import experiment_id, run_phase1
 
 
@@ -69,6 +70,10 @@ def main() -> None:
     ap.add_argument("--output-dir", help="explicit run folder (required with --resume)")
     ap.add_argument("--num-contexts", type=int, default=None,
                     help="override benchmark.num_contexts; identical SH/MH rows share one context")
+    ap.add_argument("--strategy", choices=("rag", "episodic", "mem1"),
+                    help="run only this strategy (may be added to an existing --output-dir)")
+    ap.add_argument("--raw-only", action="store_true",
+                    help="write only the raw run folders (no comparisons, SQLite index or label datasets)")
     args = ap.parse_args()
     if args.resume and not args.output_dir:
         ap.error("--resume needs --output-dir pointing at the run folder to continue")
@@ -80,6 +85,9 @@ def main() -> None:
         config["embedding"]["model"] = "hash"
     if args.num_contexts is not None:
         config["benchmark"]["num_contexts"] = args.num_contexts
+    if args.strategy:
+        config["strategies"] = [args.strategy]
+    resolve_model(config, args.strategy, mock=args.mock)
 
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
@@ -111,6 +119,13 @@ def main() -> None:
             raise SystemExit("Cannot resume: dataset/DB outputs exist but the experiment root is missing")
         else:
             write_mab_manifest(sessions, manifest_path, benchmark)
+    elif args.strategy:
+        existing = existing_strategy_runs(experiments_root, "memoryagentbench", [s.session_id for s in sessions],
+                                          [args.strategy], config["pilot"]["seeds"])
+        if existing:
+            raise SystemExit("Refusing to overwrite existing MAB strategy runs:\n  " + "\n  ".join(existing))
+        freeze_sessions(experiments_root, [s.session_id for s in sessions], "memoryagentbench")
+        write_mab_manifest(sessions, manifest_path, benchmark)
     else:
         _refuse_overwrite([experiments_root / "raw", datasets_root, db_path])
         write_mab_manifest(sessions, manifest_path, benchmark)
@@ -131,11 +146,11 @@ def main() -> None:
         for session in sessions:
             for seed in config["pilot"]["seeds"]:
                 for strategy in config["strategies"]:
-                    run_dir = (experiments_root / "raw" / session.benchmark / session.session_id
-                               / strategy / f"seed{seed}")
+                    strategy_dir = (experiments_root / "raw" / session.benchmark / session.session_id
+                                    / strategy / f"seed{seed}")
                     try:
-                        status = json.loads((run_dir / "status.json").read_text(encoding="utf-8"))
-                        saved_config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+                        status = json.loads((strategy_dir / "status.json").read_text(encoding="utf-8"))
+                        saved_config = json.loads((strategy_dir / "config.json").read_text(encoding="utf-8"))
                     except (OSError, json.JSONDecodeError):
                         all_runs_evaluated = False
                         break
@@ -168,7 +183,8 @@ def main() -> None:
             return EpisodicAgent(routing.for_agent(strategy), embedder, params["reflection_interval_turns"],
                                  params["retrieval_weights"], params["top_k"], answer_tokens,
                                  temperature, params.get("reflection_max_new_tokens", 200),
-                                 params.get("importance"), config["benchmark"]["name"])
+                                 importance_config=params.get("importance"),
+                                 benchmark=config["benchmark"]["name"])
         if strategy == "mem1":
             params = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), params,
@@ -179,7 +195,7 @@ def main() -> None:
     comparisons = run_phase1(
         sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
         experiments_root, config, config_hash, config["tool_mode"]["strict"],
-        resume=args.resume, progress=True,
+        write_comparisons=not (args.strategy or args.raw_only), resume=args.resume, progress=True,
         judge_llm=routing.for_role("judge") if routing is not None else None)
 
     failures = []
@@ -199,12 +215,13 @@ def main() -> None:
                        extra={"failed_strategy_runs": len(failures)})
         raise RuntimeError(f"MAB runs failed: {failures}")
 
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    build_index(experiments_root, db_path)
-    print("\n[memoryagentbench] label datasets:")
-    print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
-    print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
-    print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
+    if not args.raw_only:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        build_index(experiments_root, db_path)
+        print("\n[memoryagentbench] label datasets:")
+        print("  read      ", generate_read_mlp_dataset(experiments_root, datasets_root / "read_mlp"))
+        print("  write     ", generate_write_mlp_dataset(experiments_root, datasets_root / "write_mlp"))
+        print("  importance", generate_importance_dataset(experiments_root, datasets_root / "importance_scorer"))
     write_run_info(run_dir, config, args.config, config_hash, mock=args.mock, status="completed",
                    extra={"failed_strategy_runs": 0})
     print(f"\n[memoryagentbench] outputs: {run_dir}")

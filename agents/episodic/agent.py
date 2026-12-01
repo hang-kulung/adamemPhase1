@@ -159,8 +159,9 @@ class EpisodicAgent(MemoryAgent):
         return format_memory_lines(items), record
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
-        prompt = prompting.render(self.system_prompt, [
-            ("user", prompting.user_text(turn.observation, turn.metadata.get("query_instruction"))),
+        system = prompting.system_with_rule(self.system_prompt, turn.metadata.get(prompting.BENCHMARK_RULE_KEY))
+        prompt = prompting.render(system, [
+            ("user", turn.observation.strip()),
             ("memories", retrieved_context.strip() or NO_MEMORIES)])
         g, response, diagnostics = prompting.generate_answer(
             self.llm, prompt, self.max_new_tokens, self.temperature)
