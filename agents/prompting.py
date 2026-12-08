@@ -85,5 +85,6 @@ def generate_answer(llm: LLMBackend, prompt: str, max_new_tokens: int,
         "parsed_output": answer if closed else None,
         "prompt_tokens": result.prompt_tokens,
         "completion_tokens": result.completion_tokens,
+        "attention_kernel": result.attention_kernel,
     }
     return result, ANSWER_OPEN + continuation, diagnostics

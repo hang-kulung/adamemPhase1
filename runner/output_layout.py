@@ -17,11 +17,17 @@ run back at an existing folder.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
+
+try:
+    import fcntl
+except ImportError:  # non-POSIX: no locking (strategies are then run one at a time)
+    fcntl = None
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUTS_ROOT = "outputs"
@@ -76,7 +82,29 @@ def assign_output_paths(config: dict[str, Any], config_path: Path | str, *, mock
 
 def write_run_info(run_dir: Path, config: dict[str, Any], config_path: Path | str, config_hash: str,
                    *, mock: bool, status: str, extra: Optional[dict[str, Any]] = None) -> None:
-    """Create or update run_info.json; `status` is started, completed, or failed."""
+    """Create or update run_info.json; `status` is started, completed, or failed.
+
+    Strategies may run in parallel into one folder (e.g. RAG and Episodic on two GPUs), so the
+    read-modify-write is done under an exclusive file lock."""
+    Path(run_dir).mkdir(parents=True, exist_ok=True)
+    with _locked(Path(run_dir) / ".run_info.lock"):
+        _write_run_info(run_dir, config, config_path, config_hash, mock=mock, status=status, extra=extra)
+
+
+@contextlib.contextmanager
+def _locked(lock_path: Path):
+    with open(lock_path, "a") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _write_run_info(run_dir: Path, config: dict[str, Any], config_path: Path | str, config_hash: str,
+                    *, mock: bool, status: str, extra: Optional[dict[str, Any]] = None) -> None:
     path = Path(run_dir) / "run_info.json"
     info: dict[str, Any] = {}
     if path.exists():
@@ -122,5 +150,6 @@ def write_run_info(run_dir: Path, config: dict[str, Any], config_path: Path | st
         run["finished_at"] = now
     if extra:
         run.update(extra)
-    Path(run_dir).mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(info, indent=2), encoding="utf-8")
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(info, indent=2), encoding="utf-8")
+    tmp.replace(path)

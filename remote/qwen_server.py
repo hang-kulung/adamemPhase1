@@ -194,13 +194,14 @@ class ModelHost:
                 res = llm.generate(body["prompt"], int(body["max_new_tokens"]),
                                    float(body.get("temperature", 0.0)), stop=body.get("stop") or None)
                 return {"response": res.response, "generation_latency_ms": res.generation_latency_ms,
-                        "prompt_tokens": res.prompt_tokens, "completion_tokens": res.completion_tokens}
+                        "prompt_tokens": res.prompt_tokens, "completion_tokens": res.completion_tokens,
+                        "attention_kernel": res.attention_kernel}
             if path == "/hidden_state":
                 llm = self.require(body.get("model"))
                 res = llm.extract_hidden_state(body["prompt"], body["response"],
                                                int(body.get("layer_index", -1)))
                 return {**_encode_vector(res.vector), "extraction_latency_ms": res.extraction_latency_ms,
-                        "layer_index": res.layer_index}
+                        "layer_index": res.layer_index, "attention_kernel": res.attention_kernel}
             if path == "/load_embedder":
                 return {"dim": int(self.embedder(body.get("model_name")).dim)}
             if path == "/embed":

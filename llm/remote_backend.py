@@ -193,7 +193,8 @@ class RemoteQwenBackend(LLMBackend):
         # Latency is the server-side model time, matching what a local backend
         # reports; network round-trip is deliberately excluded.
         return GenerationResult(out["response"], float(out["generation_latency_ms"]),
-                                out.get("prompt_tokens"), out.get("completion_tokens"))
+                                out.get("prompt_tokens"), out.get("completion_tokens"),
+                                out.get("attention_kernel"))
 
     def extract_hidden_state(self, prompt, response, layer_index=-1):
         out = self.client.request("POST", "/hidden_state", {

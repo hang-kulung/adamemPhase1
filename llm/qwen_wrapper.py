@@ -19,8 +19,10 @@ model). `MockBackend` has the same interface with no weights, for plumbing tests
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
+import os
 import time
 from abc import ABC, abstractmethod
 from contextlib import nullcontext
@@ -32,6 +34,9 @@ import numpy as np
 
 ADAPTER_WEIGHTS_FILE = "adapter_model.safetensors"
 MIN_PEFT_VERSION = (0, 22)   # trainable_token_indices (the trained <tool_call> rows) need peft >= 0.22
+# Sequences longer than this many tokens (prompt, or prompt + response for hidden states) run
+# attention on the memory-efficient SDPA kernel; see QwenBackend._run_attention.
+LONG_SEQUENCE_TOKENS = int(os.environ.get("ADAMEM_LONG_SEQUENCE_TOKENS", 6144))
 
 
 @dataclass
@@ -40,6 +45,9 @@ class GenerationResult:
     generation_latency_ms: float
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
+    # Which attention kernel produced it (CUDA QwenBackend only, see QwenBackend._run_attention):
+    # "default", "memory_efficient" (long sequence) or "memory_efficient_after_oom".
+    attention_kernel: Optional[str] = None
 
 
 @dataclass
@@ -47,6 +55,7 @@ class HiddenStateResult:
     vector: np.ndarray          # shape (hidden_dim,)
     extraction_latency_ms: float
     layer_index: int
+    attention_kernel: Optional[str] = None
 
 
 def file_sha256(path: str | Path) -> str:
@@ -176,6 +185,52 @@ class QwenBackend(LLMBackend):
             return disable()
         return nullcontext()
 
+    def _run_attention(self, n_tokens: int, fn):
+        """Run one forward computation over `n_tokens` (the prompt for generation; prompt +
+        response for hidden states) and return (result, attention kernel used).
+
+        For grouped-query models with no attention mask, transformers asks SDPA for
+        `enable_gqa=True`. On GPUs without FlashAttention (the Colab/Kaggle T4, sm75) the only
+        SDPA kernel that accepts that is the math one, which materialises the full
+        heads x n x n attention matrix, so long prompts run out of memory (MAB contexts, long AMA
+        observations). Rules, on CUDA only:
+          - n > LONG_SEQUENCE_TOKENS: memory-efficient kernel ("memory_efficient");
+          - otherwise the default kernel ("default"); if that runs out of GPU memory, the call is
+            retried once on the memory-efficient kernel ("memory_efficient_after_oom").
+        The memory-efficient path expands the key/value heads (repeat_kv) and computes the same
+        attention up to float rounding. Every result produced before these rules existed
+        (prompts <= 5,611 tokens, none out of memory) would take the default path unchanged."""
+        on_cuda = getattr(self.model.device, "type", "cpu") == "cuda"
+        if not on_cuda:
+            return fn(), None
+        if n_tokens > LONG_SEQUENCE_TOKENS:
+            with self._memory_efficient_attention():
+                return fn(), "memory_efficient"
+        oom = getattr(self._torch, "OutOfMemoryError", None) or self._torch.cuda.OutOfMemoryError
+        try:
+            return fn(), "default"
+        except oom:
+            pass                           # leave the except block so the failed tensors are freed
+        self._torch.cuda.empty_cache()
+        with self._memory_efficient_attention():
+            return fn(), "memory_efficient_after_oom"
+
+    @contextlib.contextmanager
+    def _memory_efficient_attention(self):
+        """SDPA without enable_gqa (K/V heads expanded), restricted to the memory-efficient and
+        flash kernels; see _run_attention."""
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        import transformers.integrations.sdpa_attention as sdpa_mod
+        original = getattr(sdpa_mod, "use_gqa_in_sdpa", None)
+        if original is not None:
+            sdpa_mod.use_gqa_in_sdpa = lambda *args, **kwargs: False
+        try:
+            with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION, SDPBackend.FLASH_ATTENTION]):
+                yield
+        finally:
+            if original is not None:
+                sdpa_mod.use_gqa_in_sdpa = original
+
     def _apply_chat(self, prompt):
         if self.prompt_format == "raw":
             if not isinstance(prompt, str):
@@ -214,32 +269,35 @@ class QwenBackend(LLMBackend):
         if stop:
             gen_kwargs["stop_strings"] = list(stop)
             gen_kwargs["tokenizer"] = self.tokenizer
-        with self._inference_context():
-            with self._torch.no_grad():
-                out = self.model.generate(**enc, **gen_kwargs)
+        def run():
+            with self._inference_context(), self._torch.no_grad():
+                return self.model.generate(**enc, **gen_kwargs)
+        out, kernel = self._run_attention(int(enc["input_ids"].shape[1]), run)
         prompt_len = enc["input_ids"].shape[1]
         new_tokens = out[0][prompt_len:]
         response = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
         if self.prompt_format == "raw":
             response = response.strip()   # as in SFT mem1_runtime.Mem1Generator.generate
         return GenerationResult(response, (time.perf_counter() - t0) * 1000,
-                                prompt_tokens=int(prompt_len), completion_tokens=int(new_tokens.shape[0]))
+                                prompt_tokens=int(prompt_len), completion_tokens=int(new_tokens.shape[0]),
+                                attention_kernel=kernel)
 
     def extract_hidden_state(self, prompt, response, layer_index=-1):
         t0 = time.perf_counter()
         prompt_text = self._apply_chat(prompt)
         prompt_len = len(self._encode(prompt_text)["input_ids"])
         enc = self._encode(prompt_text + response, return_tensors="pt").to(self.model.device)
-        with self._inference_context():
-            with self._torch.no_grad():
+        def run():
+            with self._inference_context(), self._torch.no_grad():
                 # Call the decoder stack directly: the causal-LM wrapper would also produce
                 # vocabulary logits for every position.
-                out = self._transformer()(**enc, output_hidden_states=False, use_cache=False)
+                return self._transformer()(**enc, output_hidden_states=False, use_cache=False)
+        out, kernel = self._run_attention(int(enc["input_ids"].shape[1]), run)
         resp_hidden = out.last_hidden_state[0][prompt_len:]
         if resp_hidden.shape[0] == 0:
             resp_hidden = out.last_hidden_state[0, -1:]
         vec = resp_hidden.mean(dim=0).float().cpu().numpy()
-        return HiddenStateResult(vec, (time.perf_counter() - t0) * 1000, layer_index)
+        return HiddenStateResult(vec, (time.perf_counter() - t0) * 1000, layer_index, attention_kernel=kernel)
 
 
 def build_backend(config):

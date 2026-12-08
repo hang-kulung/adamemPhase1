@@ -134,6 +134,8 @@ MEM1 contract (`configs/mem1_contract.yaml` v1.2, `agents/mem1/contract.py`):
 
 Benchmarks on the agent models: `configs/phase1_<benchmark>_agents.yaml` (`model: {source: agent_models}`, resolved per `--strategy` by `runner/agent_runs.py`) and `scripts/run_agent_benchmarks.py`, which runs every benchmark for MEM1, then RAG, then Episodic into one folder per benchmark with `--raw-only`. The AdaMem judge is deferred there (`evaluation.judge_model: deferred`). The older `llm/model_registry.py` routing and the Instruct-model benchmark configs are kept for the older runs.
 
+Whole-benchmark runs (`configs/phase1_<benchmark>_agents_full.yaml`, driver `--full`) run on Kaggle 2× T4 via `scripts/kaggle_agent_runs.py` (`ship --new`, `fetch`, `resume`; README §2.12). Push once; do not poll Kaggle continuously. On CUDA, sequences over 6,144 tokens use the memory-efficient SDPA kernel with expanded K/V heads, and shorter ones that run out of memory on the default kernel are retried once on it (`QwenBackend._run_attention`); the kernel is recorded per generation as `attention_kernel`.
+
 ## Environment and commands
 
 Current CPU/pilot assumptions:

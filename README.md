@@ -448,6 +448,38 @@ sentence-transformers and accelerate (plus bitsandbytes for 4-bit on CUDA). The 
 - **Server API.** `remote/qwen_server.py` uses standard-library HTTP and a bearer token on every
   endpoint except a minimal `/health`. Endpoints: `/health`, `/load`, `/generate`,
   `/hidden_state`, `/load_embedder`, `/embed`.
+- **Long prompts on a T4.** For Qwen's grouped-query attention with no mask, transformers asks
+  SDPA for `enable_gqa`; on a T4 (no FlashAttention) only the math kernel accepts that, and it
+  builds the full heads × n × n attention matrix, so prompts above ~6k tokens ran out of memory
+  (MAB contexts, long AMA observations). Rules (`QwenBackend._run_attention`, CUDA only):
+  sequences longer than 6,144 tokens (`ADAMEM_LONG_SEQUENCE_TOKENS`) expand the K/V heads and
+  use the memory-efficient kernel; shorter ones use the default kernel, and a call that runs out
+  of memory there is retried once on the memory-efficient kernel. It is the same attention up
+  to float rounding. Each generation records the kernel in `strategy_specific.attention_kernel`
+  (`default`, `memory_efficient`, `memory_efficient_after_oom`; absent in records made before
+  this field existed, which all used the default kernel unless the prompt was over 6,144 tokens).
+  Results produced before the rules (all prompts ≤ 5,611 tokens, none out of memory, see
+  `scripts/checks/check_prompt_lengths.py`) would take the default path unchanged.
+
+### 2.12 Whole-benchmark runs on Kaggle (2× T4)
+
+The whole benchmarks (`configs/phase1_<benchmark>_agents_full.yaml`,
+`scripts/run_agent_benchmarks.py --full`) are too long for free Colab, so RAG and Episodic run on
+Kaggle. One notebook (built from `remote/kaggle_agent_runs_notebook.py`) unpacks code + data from a
+private dataset, starts one `qwen_server.py` per GPU on localhost, runs RAG on GPU 0 and Episodic
+on GPU 1 with resume, stops at 11 h (Kaggle's limit is 12 h) and packs `outputs_runNN.tar.gz`.
+
+```bash
+python scripts/kaggle_agent_runs.py ship --new   # new stamp: upload bundle + plan, push the notebook
+python scripts/kaggle_agent_runs.py fetch        # after a session: download + merge into outputs/
+python scripts/kaggle_agent_runs.py resume       # push the next session (continues the same stamp)
+```
+
+Push once and check the notebook page yourself; do not poll Kaggle continuously (a queued job
+can stay queued). Between sessions only a small resume state is uploaded: finished runs as
+`status/config/metrics.json` stubs, unfinished ones in full. Results land in
+`outputs/<benchmark>__agents_full__<stamp>/` (AdaMem pilot: `adamem__agents__<stamp>/`). State
+lives in `remote/runs/kaggle/state.json`.
 
 ---
 
@@ -736,14 +768,20 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
   `scripts/run_agent_benchmarks.py` (MEM1 → RAG → Episodic, raw outputs only). Checked in mock
   mode by `scripts/checks/check_benchmark_agent_io.py`.
 - Tests: all pass (the private AdaMem data is in `benchmarks/adamem/data/`).
+- **Real runs (raw records only, not yet scored with a judge):**
+  - stamp `20261130-213016` (Colab, small selections): MEM1 on all four, RAG/Episodic on LoCoMo;
+  - stamp `20261201-212801` (Kaggle, whole benchmarks, RAG + Episodic, two sessions): AdaMem
+    pilot (25), AdaMem main (646), LoCoMo (213 windows) and MAB (4 contexts) complete for both
+    agents; AMA 59/66 episodes per agent (54 completed by both). The 7 + 7 AMA episodes that
+    ran out of GPU memory are not retried for now; the out-of-memory retry (§2.11) was added
+    after this run. Status and failure details: `outputs/FULL_RUN_STATUS.md`.
 
 **Not available yet**
 
-- **No real benchmark run on the agent models yet.** Only the demo session has been run on the
-  real models, and 4-bit inference has not been compared with the fp16 evaluation from training
+- 4-bit inference has not been compared with the fp16 evaluation from training
   (`scripts/checks/check_adapter_parity.py` exists but has not been run).
 - The custom AdaMem data. It is private and not downloaded by `scripts/download_data.py`.
-- Multi-seed or benchmark-wide runs.
+- MEM1 on the whole benchmarks; multi-seed runs; judge scoring (AdaMem judge deferred, AMA proxy).
 
 ---
 
@@ -780,8 +818,12 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
   room for generation. BGE truncates at 512 tokens.
 - **Labels.** Several Read/Write features are placeholders. Many Read labels come from ties.
   Small runs have few independent groups, so splits can be empty. `WRONG_STORE` cannot be observed.
-- **Remote execution.** Free Colab sessions can be pre-empted. Only `run_mab.py` exposes `--resume`.
-- **Scale.** No multi-seed or benchmark-wide run exists.
+- **Remote execution.** Free Colab sessions can be pre-empted; Kaggle sessions end at 12 h. All
+  four runners resume with `--strategy S --resume` (the agent drivers do this automatically).
+- **Long prompts.** Prompts over 6,144 tokens, and shorter ones that ran out of memory on the
+  default kernel, use the memory-efficient attention kernel; numerically the same attention up
+  to float rounding, recorded per generation as `attention_kernel` (§2.11).
+- **Scale.** Single seed only.
 
 ## 8. Future additions
 

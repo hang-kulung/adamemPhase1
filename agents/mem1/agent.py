@@ -134,6 +134,7 @@ class MEM1Agent(MemoryAgent):
         diagnostics.update({
             "prompt_tokens": prompt_tokens,
             "completion_tokens": generated.completion_tokens,
+            "attention_kernel": generated.attention_kernel,
             "over_trained_length": (prompt_tokens + self.max_new_tokens > trained_len
                                     if prompt_tokens is not None and trained_len else None),
         })
