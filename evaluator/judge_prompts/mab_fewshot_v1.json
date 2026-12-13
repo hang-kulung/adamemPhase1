@@ -1,0 +1,186 @@
+{
+  "version": "mab_judge_prompts_v1",
+  "answer": [
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "outdated": [],
+      "answer": "The archivist plays the violin.",
+      "output": {
+        "score": 0,
+        "uses_outdated_fact": false,
+        "reason": "The answer gives the real-world instrument, not the authoritative gold value."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "outdated": [],
+      "answer": "The archivist plays the theorbo.",
+      "output": {
+        "score": 5,
+        "uses_outdated_fact": false,
+        "reason": "The answer states the gold instrument in a sentence."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "outdated": ["lute"],
+      "answer": "lute",
+      "output": {
+        "score": 0,
+        "uses_outdated_fact": true,
+        "reason": "The answer states the provided older value lute instead of the gold theorbo."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "outdated": ["lute"],
+      "answer": "It could be the lute or the theorbo.",
+      "output": {
+        "score": 2,
+        "uses_outdated_fact": false,
+        "reason": "The answer lists both values without choosing the current gold value."
+      }
+    },
+    {
+      "subset": "fc_mh",
+      "question": "Which city is the birthplace of the person who plays the theorbo?",
+      "gold": "Lisbon",
+      "gold_aliases": ["Lisbon"],
+      "outdated": [],
+      "answer": "Portugal",
+      "output": {
+        "score": 1,
+        "uses_outdated_fact": false,
+        "reason": "The answer stops at the country, not the final city."
+      }
+    },
+    {
+      "subset": "fc_mh",
+      "question": "Which city is the birthplace of the person who plays the theorbo?",
+      "gold": "Lisbon",
+      "gold_aliases": ["Lisbon"],
+      "outdated": [],
+      "answer": "Madrid",
+      "output": {
+        "score": 0,
+        "uses_outdated_fact": false,
+        "reason": "The answer names a different city."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Which country is the cartographer from?",
+      "gold": "United Kingdom",
+      "gold_aliases": ["UK", "United Kingdom"],
+      "outdated": [],
+      "answer": "UK",
+      "output": {
+        "score": 5,
+        "uses_outdated_fact": false,
+        "reason": "The answer states an acceptable alias of the gold."
+      }
+    }
+  ],
+  "context": [
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "context": [
+        {"id": "E1", "text": "1. The archivist plays the lute."},
+        {"id": "E2", "text": "4. The archivist plays the theorbo."}
+      ],
+      "output": {
+        "score": 5,
+        "supporting_ids": ["E2"],
+        "reason": "E2 states the current fact with the larger serial number."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "context": [
+        {"id": "E1", "text": "1. The archivist plays the lute."}
+      ],
+      "output": {
+        "score": 1,
+        "supporting_ids": ["E1"],
+        "reason": "Only the older conflicting value lute is present; the current theorbo is missing."
+      }
+    },
+    {
+      "subset": "fc_mh",
+      "question": "Which city is the birthplace of the person who plays the theorbo?",
+      "gold": "Lisbon",
+      "gold_aliases": ["Lisbon"],
+      "context": [
+        {"id": "E1", "text": "4. The archivist plays the theorbo."},
+        {"id": "E2", "text": "9. Lisbon is a city in Portugal."}
+      ],
+      "output": {
+        "score": 3,
+        "supporting_ids": ["E1", "E2"],
+        "reason": "The instrument fact and the city fact are present, but the link between the archivist and Lisbon is missing."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Where was the cartographer born?",
+      "gold": "Lisbon",
+      "gold_aliases": ["Lisbon"],
+      "context": [
+        {"id": "E1", "text": "12. The cartographer was born in Lisbon."},
+        {"id": "E2", "text": "18. The cartographer drew the map of Porto."}
+      ],
+      "output": {
+        "score": 5,
+        "supporting_ids": ["E1"],
+        "reason": "E1 states the birthplace Lisbon explicitly."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "context": [
+        {"id": "E1", "text": "3. The botanist studies the silver fern."}
+      ],
+      "output": {
+        "score": 0,
+        "supporting_ids": [],
+        "reason": "No excerpt mentions the archivist or the theorbo."
+      }
+    },
+    {
+      "subset": "fc_sh",
+      "question": "Which instrument does the archivist play?",
+      "gold": "theorbo",
+      "gold_aliases": ["theorbo"],
+      "context": [
+        {"id": "E1", "text": "4."},
+        {"id": "E2", "text": "The archivist plays the theorbo. 5. The capital of Portugal is Lisbon."}
+      ],
+      "output": {
+        "score": 5,
+        "supporting_ids": ["E1", "E2"],
+        "reason": "E1 carries the serial number and E2 the fact text, so together they carry the fact."
+      }
+    }
+  ]
+}

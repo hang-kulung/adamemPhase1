@@ -5,6 +5,7 @@ pytest
 pyarrow            # MemoryAgentBench Parquet
 tiktoken           # MemoryAgentBench chunking (upstream gpt-4o-mini encoding)
 nltk               # MAB sentence split, LoCoMo Porter stemming
+scipy              # judged LoCoMo analysis (Wilcoxon, Spearman)
 transformers       # AMA token-cap selection uses the Qwen tokenizer only
 huggingface_hub    # scripts/download_data.py
 

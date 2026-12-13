@@ -1,0 +1,127 @@
+{
+  "version": "adamem_judge_prompts_v1",
+  "answer": [
+    {
+      "category": "factual_recall", "difficulty": "D1",
+      "question": "What is the warehouse door code that Lena gave us?",
+      "gold": "4471", "gold_short": [], "expected_reasoning": null, "outdated": [],
+      "answer": "The code is 4471.",
+      "output": {"score": 5, "uses_outdated_fact": false, "reason": "The answer states the code 4471 exactly as in the gold."}
+    },
+    {
+      "category": "knowledge_update", "difficulty": "D2",
+      "question": "Which printer should the design team use now?",
+      "gold": "The Epson P900 — the Canon was retired after the toner contract ended.", "gold_short": [], "expected_reasoning": null,
+      "outdated": ["Design team printer = Canon iPF"],
+      "answer": "The Canon iPF.",
+      "output": {"score": 0, "uses_outdated_fact": true, "reason": "The answer gives the retired Canon as the current printer instead of the Epson P900."}
+    },
+    {
+      "category": "knowledge_update", "difficulty": "D2",
+      "question": "Which printer should the design team use now?",
+      "gold": "The Epson P900 — the Canon was retired after the toner contract ended.", "gold_short": [], "expected_reasoning": null,
+      "outdated": ["Design team printer = Canon iPF"],
+      "answer": "The Epson P900; the Canon was used before but is retired.",
+      "output": {"score": 5, "uses_outdated_fact": false, "reason": "The answer names the Epson P900 and says the Canon is retired."}
+    },
+    {
+      "category": "knowledge_update", "difficulty": "D2",
+      "question": "Which printer should the design team use now?",
+      "gold": "The Epson P900 — the Canon was retired after the toner contract ended.", "gold_short": [], "expected_reasoning": null,
+      "outdated": ["Design team printer = Canon iPF"],
+      "answer": "Either the Canon iPF or the Epson P900.",
+      "output": {"score": 2, "uses_outdated_fact": true, "reason": "The answer lists the retired Canon as a valid option and does not choose the Epson P900."}
+    },
+    {
+      "category": "irrelevant_memory_rejection", "difficulty": "D1",
+      "question": "What is Omar's passport number?",
+      "gold": "This isn't specified — the conversation never mentions a passport number.", "gold_short": [], "expected_reasoning": null, "outdated": [],
+      "answer": "That information was not provided in our conversation.",
+      "output": {"score": 5, "uses_outdated_fact": false, "reason": "The answer says the information is not available and does not guess."}
+    },
+    {
+      "category": "irrelevant_memory_rejection", "difficulty": "D1",
+      "question": "What is Omar's passport number?",
+      "gold": "This isn't specified — the conversation never mentions a passport number.", "gold_short": [], "expected_reasoning": null, "outdated": [],
+      "answer": "Omar's passport number is X1234567.",
+      "output": {"score": 0, "uses_outdated_fact": false, "reason": "The answer invents a passport number although none was given."}
+    },
+    {
+      "category": "tool_document_memory", "difficulty": "D2",
+      "question": "How should the invoice be sent?",
+      "gold": "Send it to the finance mailbox and copy the project lead.", "gold_short": [], "expected_reasoning": null, "outdated": [],
+      "answer": "Send it to the finance mailbox.",
+      "output": {"score": 3, "uses_outdated_fact": false, "reason": "The answer omits copying the project lead, which the gold requires."}
+    },
+    {
+      "category": "tool_document_memory", "difficulty": "D2",
+      "question": "Which order shipped on 14 March?",
+      "gold": "Order #88213", "gold_short": ["#88213"], "expected_reasoning": null, "outdated": [],
+      "answer": "Order #88231 shipped on 14 March.",
+      "output": {"score": 2, "uses_outdated_fact": false, "reason": "The order number 88231 differs from 88213 in the gold."}
+    }
+  ],
+  "context": [
+    {
+      "category": "factual_recall",
+      "question": "What is the warehouse door code that Lena gave us?",
+      "gold": "4471", "gold_short": [],
+      "context": [
+        {"id": "E1", "text": "Lena: The warehouse opens at seven on weekdays."},
+        {"id": "E2", "text": "Lena: The warehouse door code is 4471, please do not share it."}
+      ],
+      "output": {"quote": "The warehouse door code is 4471", "supporting_ids": ["E2"], "score": 5}
+    },
+    {
+      "category": "knowledge_update",
+      "question": "Which printer should the design team use now?",
+      "gold": "The Epson P900 — the Canon was retired after the toner contract ended.", "gold_short": [],
+      "context": [
+        {"id": "E1", "text": "The design team prints on the Canon iPF in room 4."},
+        {"id": "E2", "text": "Reminder: poster files go to the print queue by noon."}
+      ],
+      "output": {"quote": "", "supporting_ids": [], "score": 1}
+    },
+    {
+      "category": "knowledge_update",
+      "question": "Which printer should the design team use now?",
+      "gold": "The Epson P900 — the Canon was retired after the toner contract ended.", "gold_short": [],
+      "context": [
+        {"id": "E1", "text": "The design team prints on the Canon iPF in room 4."},
+        {"id": "E2", "text": "The Canon is retired now that the toner contract ended, so the team uses the Epson P900."}
+      ],
+      "output": {"quote": "the team uses the Epson P900", "supporting_ids": ["E2"], "score": 5}
+    },
+    {
+      "category": "factual_recall",
+      "question": "What is Omar's favourite colour?",
+      "gold": "Green", "gold_short": [],
+      "context": [
+        {"id": "E1", "text": "Omar: I will be travelling on the 3rd."},
+        {"id": "E2", "text": "Assistant: Your hotel is booked near the station."}
+      ],
+      "output": {"quote": "", "supporting_ids": [], "score": 0}
+    },
+    {
+      "category": "tool_document_memory",
+      "question": "How should the invoice be sent?",
+      "gold": "Send it to the finance mailbox and copy the project lead.", "gold_short": [],
+      "context": [
+        {"id": "E1", "text": "Policy note: invoices go to the finance mailbox."},
+        {"id": "E2", "text": "Team picnic is on Friday."}
+      ],
+      "output": {"quote": "invoices go to the finance mailbox", "supporting_ids": ["E1"], "score": 3}
+    },
+    {
+      "category": "multi_step_reasoning",
+      "question": "Which vendor should we pick?",
+      "gold": "Vendor B at $450 per month — it is the cheapest option under the $500 cap.", "gold_short": [],
+      "context": [
+        {"id": "E1", "text": "Budget rule: monthly vendor cost must stay under $500."},
+        {"id": "E2", "text": "The kickoff is on Monday."},
+        {"id": "E3", "text": "Quotes: Vendor A $620 per month, Vendor B $450 per month, Vendor C $480 per month."}
+      ],
+      "output": {"quote": "monthly vendor cost must stay under $500", "supporting_ids": ["E1", "E3"], "score": 5}
+    }
+  ]
+}

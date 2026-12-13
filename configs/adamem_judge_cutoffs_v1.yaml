@@ -1,0 +1,13 @@
+version: adamem_judge_cutoffs_v1
+answer:
+  correct_min: 4
+  partial_min: 2
+context:
+  answerable_min: 4
+  partial_min: 2
+sensitivity_thresholds: [3, 4, 5]
+limits:
+  ctx_token_budget: 3000
+  answer_max_new_tokens: 160
+  context_max_new_tokens: 128
+  default_batch_size: 8

@@ -18,7 +18,7 @@ model:
 strategies:
 - rag
 - episodic
-- mem1
+- mem1https://anikototv.bz/watch/attack-on-titan-no-regrets-0idqv/ep-1
 embedding:
   model: BAAI/bge-small-en-v1.5
   dim: 384
@@ -44,7 +44,7 @@ benchmark:
   name: ama_bench
   data_path: benchmarks/ama_bench/data/test/open_end_qa_set.jsonl
   domains:
-  - TEXT2SQL
+  - TEXT2SQ
   - WEB
   max_total_tokens: 32768
   num_episodes: null

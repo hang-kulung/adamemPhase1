@@ -1,0 +1,255 @@
+{
+  "version": "locomo_judge_prompts_v3",
+  "answer": [
+    {
+      "category": 4,
+      "session_date": "3:10 pm on 4 June, 2021",
+      "question": "What does Dana plan to bake for the party?",
+      "gold": "A lemon cake",
+      "answer": "She plans to bake a lemon cake and bring it on Saturday.",
+      "output": {
+        "score": 5,
+        "fully_resolved": null,
+        "reason": "The answer names the lemon cake; the extra detail does not contradict the gold."
+      }
+    },
+    {
+      "category": 4,
+      "session_date": "2:00 pm on 9 May, 2020",
+      "question": "How does Iris describe the garden?",
+      "gold": "lovely",
+      "answer": "It looks lovely and the party is fun.",
+      "output": {
+        "score": 5,
+        "fully_resolved": null,
+        "reason": "The answer states the gold word; nothing in the gold is missing."
+      }
+    },
+    {
+      "category": 3,
+      "session_date": "6:30 pm on 2 February, 2022",
+      "question": "Would Theo enjoy a quiet library more than a loud concert?",
+      "gold": "Yes; he likes calm places",
+      "answer": "Yes",
+      "output": {
+        "score": 5,
+        "fully_resolved": null,
+        "reason": "The conclusion matches the gold; the explanation is not required."
+      }
+    },
+    {
+      "category": 4,
+      "session_date": "7:05 pm on 11 August, 2022",
+      "question": "How does Ana feel about the trip?",
+      "gold": "thrilled",
+      "answer": "Positive",
+      "output": {
+        "score": 3,
+        "fully_resolved": null,
+        "reason": "The answer is vaguer than the gold feeling of being thrilled."
+      }
+    },
+    {
+      "category": 1,
+      "session_date": "6:00 pm on 20 May, 2020",
+      "question": "Which sports does Omar play?",
+      "gold": "tennis, rowing",
+      "answer": "Tennis.",
+      "output": {
+        "score": 3,
+        "fully_resolved": null,
+        "reason": "Only one of the two required sports is given."
+      }
+    },
+    {
+      "category": 4,
+      "session_date": "11:05 am on 2 April, 2022",
+      "question": "Where did Lena go hiking?",
+      "gold": "Mount Alder",
+      "answer": "Somewhere in the hills near her town.",
+      "output": {
+        "score": 1,
+        "fully_resolved": null,
+        "reason": "Vague and does not name the place, only a trace of relevance."
+      }
+    },
+    {
+      "category": 4,
+      "session_date": "9:30 am on 8 August, 2019",
+      "question": "What is Sam's job?",
+      "gold": "nurse",
+      "answer": "He works as a carpenter.",
+      "output": {
+        "score": 0,
+        "fully_resolved": null,
+        "reason": "The answer contradicts the gold."
+      }
+    },
+    {
+      "category": 2,
+      "session_date": "9:00 am on 12 March, 2022",
+      "question": "When did Ravi visit the museum?",
+      "gold": "11 March 2022",
+      "answer": "Yesterday",
+      "output": {
+        "score": 5,
+        "fully_resolved": false,
+        "reason": "Yesterday relative to 12 March 2022 is 11 March 2022, but the answer is not an absolute date."
+      }
+    },
+    {
+      "category": 2,
+      "session_date": "5:00 pm on 14 November, 2021",
+      "question": "When did Mona sign the lease?",
+      "gold": "The Friday before 14 November 2021",
+      "answer": "14 November, 2021",
+      "output": {
+        "score": 0,
+        "fully_resolved": true,
+        "reason": "The answer repeats the session date, but the gold is the earlier Friday."
+      }
+    }
+  ],
+  "context": [
+    {
+      "session_date": "2:00 pm on 9 July, 2021",
+      "question": "What did Nora adopt?",
+      "gold": "a rescue greyhound",
+      "context": [
+        {
+          "id": "E1",
+          "text": "Ben: I spent the weekend repainting the fence."
+        },
+        {
+          "id": "E2",
+          "text": "Nora: We finally adopted a rescue greyhound last week and she is already part of the family."
+        }
+      ],
+      "output": {
+        "quote": "We finally adopted a rescue greyhound last week",
+        "supporting_ids": [
+          "E2"
+        ],
+        "score": 5
+      }
+    },
+    {
+      "session_date": "4:15 pm on 22 September, 2022",
+      "question": "When did Kira buy the vase?",
+      "gold": "21 September 2022",
+      "context": [
+        {
+          "id": "E1",
+          "text": "Leo: Nice colors!"
+        },
+        {
+          "id": "E2",
+          "text": "Mia: I need to buy bread later."
+        },
+        {
+          "id": "E3",
+          "text": "Kira: I bought this vase yesterday and it looks great on the shelf."
+        }
+      ],
+      "output": {
+        "quote": "I bought this vase yesterday",
+        "supporting_ids": [
+          "E3"
+        ],
+        "score": 5
+      }
+    },
+    {
+      "session_date": "6:10 pm on 5 April, 2021",
+      "question": "What is the name of Sam's one-year-old child?",
+      "gold": "Milo",
+      "context": [
+        {
+          "id": "E1",
+          "text": "Sam: The weather has been lovely."
+        },
+        {
+          "id": "E2",
+          "text": "Sam and Ida talked about family. Sam said their one-year-old is named Milo and loves the park."
+        },
+        {
+          "id": "E3",
+          "text": "Ida: I should visit the market."
+        },
+        {
+          "id": "E4",
+          "text": "Sam: Work was busy today."
+        },
+        {
+          "id": "E5",
+          "text": "Ida: See you soon!"
+        }
+      ],
+      "output": {
+        "quote": "Sam said their one-year-old is named Milo",
+        "supporting_ids": [
+          "E2"
+        ],
+        "score": 5
+      }
+    },
+    {
+      "session_date": "1:00 pm on 3 March, 2023",
+      "question": "How does Gus describe the new shop?",
+      "gold": "cozy",
+      "context": [
+        {
+          "id": "E1",
+          "text": "Mia: I need to buy bread later."
+        },
+        {
+          "id": "E2",
+          "text": "Gus: The new shop feels warm and snug, I love sitting there."
+        }
+      ],
+      "output": {
+        "quote": "The new shop feels warm and snug",
+        "supporting_ids": [
+          "E2"
+        ],
+        "score": 4
+      }
+    },
+    {
+      "session_date": "5:20 pm on 1 October, 2020",
+      "question": "Why did Paul move to Oslo?",
+      "gold": "for a new job at a shipping firm",
+      "context": [
+        {
+          "id": "E1",
+          "text": "Paul: Oslo is cold but I like it here."
+        },
+        {
+          "id": "E2",
+          "text": "Paul: Work has been busy this month."
+        }
+      ],
+      "output": {
+        "quote": "Oslo is cold but I like it here",
+        "supporting_ids": [],
+        "score": 2
+      }
+    },
+    {
+      "session_date": "8:00 am on 3 May, 2022",
+      "question": "What is Tara's favorite color?",
+      "gold": "green",
+      "context": [
+        {
+          "id": "E1",
+          "text": "Leo: The market opens at nine tomorrow."
+        }
+      ],
+      "output": {
+        "quote": "",
+        "supporting_ids": [],
+        "score": 0
+      }
+    }
+  ]
+}

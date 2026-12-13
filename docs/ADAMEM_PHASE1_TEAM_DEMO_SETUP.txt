@@ -1,0 +1,182 @@
+AdaMem Phase 1 - Team Demo Setup
+=================================
+
+1. Requirements
+---------------
+
+Use:
+- Python 3.11 or 3.12
+- Git
+- 8 GB RAM or more recommended
+- Internet access for package installation and NLTK data
+
+The demo uses mock LLM responses and mock embeddings. A GPU and model download are not required.
+
+
+2. Download and Initialize
+--------------------------
+
+git clone <repository-url> adamem_phase1
+cd adamem_phase1
+
+Create an isolated environment.
+
+Linux/macOS:
+
+python3 -m venv .demo-venv
+source .demo-venv/bin/activate
+python -m pip install --upgrade pip
+
+Windows PowerShell:
+
+py -3.11 -m venv .demo-venv
+.demo-venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+
+Install dependencies:
+
+python -m pip install numpy pyyaml pytest
+python -m pip install sentence-transformers transformers
+python -m pip install pyarrow tiktoken nltk
+python -m pip install faiss-cpu
+
+FAISS is optional: the system automatically falls back to NumPy.
+
+Download the NLTK sentence tokenizer:
+
+python -m nltk.downloader punkt punkt_tab
+
+
+3. Verify the Installation
+--------------------------
+
+python -m pytest -q -p no:cacheprovider
+
+A successful environment should report the test suite passing. This verifies the agent, runner, benchmark, registry, and contract code.
+
+
+4. Run the Four Benchmark Demos
+-------------------------------
+
+Run these commands from the repository root.
+
+4.1 LoCoMo
+
+Runs one selected LoCoMo window through RAG, Episodic, and MEM1:
+
+python scripts/run_locomo.py \
+  --config configs/phase1_locomo_dev.yaml \
+  --mock \
+  --num-windows 1
+
+Outputs:
+
+experiments_locomo_dev_mock/
+datasets_locomo_dev_mock/
+db/experiments_locomo_dev_mock.sqlite
+
+
+4.2 Custom AdaMem
+
+Runs the pilot subset through all three strategies:
+
+python scripts/run_adamem.py \
+  --config configs/phase1_adamem_dev.yaml \
+  --mock \
+  --subset pilot
+
+Outputs:
+
+experiments_adamem_dev_mock/
+datasets_adamem_dev_mock/
+db/experiments_adamem_dev_mock.sqlite
+
+
+4.3 MemoryAgentBench
+
+Runs one unique FactConsolidation context through RAG, Episodic, and MEM1:
+
+python scripts/run_mab.py \
+  --config configs/phase1_mab_dev.yaml \
+  --mock \
+  --num-contexts 1
+
+Outputs:
+
+experiments_mab_dev_mock/
+datasets_mab_dev_mock/
+db/experiments_mab_dev_mock.sqlite
+
+
+4.4 AMA-Bench
+
+Runs one sampled episode through all three strategies:
+
+python scripts/run_ama.py \
+  --config configs/phase1_ama_dev.yaml \
+  --mock \
+  --num-episodes 1
+
+Outputs:
+
+experiments_ama_dev_mock/
+datasets_ama_dev_mock/
+db/experiments_ama_dev_mock.sqlite
+
+
+5. Inspect Demo Results
+-----------------------
+
+For each benchmark:
+
+- status.json should be EVALUATED
+- metrics.json contains aggregate task scores
+- conversation.json contains prompts and mock responses
+- retrieval.json contains retrieved memories
+- writes.json contains memory updates
+- evaluation.json contains turn-level results
+- processed/ contains per-session comparisons
+
+Example:
+
+cat experiments_locomo_dev_mock/raw/locomo/*/rag/seed1337/status.json
+cat experiments_locomo_dev_mock/raw/locomo/*/rag/seed1337/metrics.json
+
+Generated label datasets are in:
+
+datasets_<benchmark>_dev_mock/read_mlp/
+datasets_<benchmark>_dev_mock/write_mlp/
+datasets_<benchmark>_dev_mock/importance_scorer/
+
+
+6. Common Failure Messages
+--------------------------
+
+Existing output directories:
+
+The scripts refuse to overwrite existing demo artifacts. Start from a fresh clone or use a new benchmark configuration/output root.
+
+Missing MAB Parquet dependency:
+
+python -m pip install pyarrow tiktoken nltk
+python -m nltk.downloader punkt punkt_tab
+
+Missing AMA tokenizer dependency:
+
+python -m pip install transformers
+
+SentenceTransformer import failure:
+
+python -m pip install --upgrade sentence-transformers torch
+
+
+7. Important Demo Limitation
+----------------------------
+
+These are mock demonstrations:
+
+- Mock answers do not measure real strategy quality.
+- Hash embeddings do not provide semantic retrieval.
+- Mock MEM1 responses do not demonstrate contract compliance.
+- Judge and model-quality results require separate real-model runs.
+- Do not run the commands without --mock unless a real-model checkpoint, hardware budget, and benchmark approval are available.
