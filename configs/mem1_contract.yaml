@@ -1,8 +1,11 @@
-# MEM1 agent contract, v1.2.
+# MEM1 agent contract, v1.3.
 # Rendering follows the SFT training data byte-for-byte (SFT_training_results: mem1_data.py,
 # mem1_runtime.py, input/{train,val}.jsonl). Verified by scripts/checks/check_mem1_render_vs_sft.py.
-contract_version: v1.2
-supersedes: v1.1
+# v1.3 (2026-12-11, SFT run 4): two ingest framings (ingest.framings), generation stops at </IS>
+# on ingest (a reply that is only <IS>...</IS> is then valid there), only a CLOSED <IS> may replace
+# the state, trained length 4,096.
+contract_version: v1.3
+supersedes: v1.2
 
 # The system prompt is the SFT SYSTEM_PROMPT, unchanged. The loader refuses to run if the
 # file's stripped text no longer has this SHA-256.
@@ -86,14 +89,26 @@ tool_result_block:
   type_value: text
   text_field: text
 
-# Ingest: each observation reaches MEM1 as the result of a host-executed read. The host writes
-# the <tool_call> and the <tool_result>; the model only rewrites <IS>. Whatever the model emits
-# after </IS> (a tool call or an output) is logged and never executed.
-# <user> on every ingest turn is the fixed text in prompts/ingest_user.txt, for every benchmark
-# (an AMA episode's "Task: ..." line stays inside the observation it came with).
+# Ingest: the model only rewrites <IS>; whatever it emits after </IS> is logged and never executed.
+# Two framings of the observation (the run config's mem1.ingest_framing picks one):
+#   tool_result      : <user> is the fixed text in prompts/ingest_user.txt, <tools> lists
+#                      read_observation, and the observation is the result of that host-executed
+#                      call (the host writes both the <tool_call> and the <tool_result>).
+#   user_observation : <user> is "Observation: " + the observation, <tools> is empty. This is the
+#                      layout of the SFT v2 LongMemEval history rows (run 4), which never had
+#                      read_observation rows.
+# An AMA episode's "Task: ..." line stays inside the observation it came with, in both framings.
 # A benchmark rule (turn metadata "benchmark_rule", MAB and AMA) is appended to the system block
 # after the SFT prompt, on ingest and query turns alike.
+# stop_after_state: generation stops right after </IS> (only <IS> is kept, so nothing after it is
+# generated); a reply that is exactly one <IS>...</IS> is then strictly valid on ingest.
 ingest:
+  default_framing: tool_result
+  framings:
+    tool_result: {}
+    user_observation:
+      user_prefix: "Observation: "
+  stop_after_state: true
   user_source: user
   user_text_file: ingest_user.txt
   observation_tool:
@@ -112,12 +127,11 @@ query:
   discard_generated_state: true
   stray_tool_call_policy: none
 
+# Token budgets live in configs/agent_models.yaml (agents.mem1), copied into each run config.
 generation:
-  max_new_tokens: 512
-  is_state_max_tokens: 512
   temperature: 0.0
   stop: []
-  trained_max_seq_len: 2048   # longest SFT example (prompt + reply); longer inputs are flagged
+  trained_max_seq_len: 4096   # SFT run 4 row limit (prompt + reply); longer requests are flagged
 
 validator:
   strict:

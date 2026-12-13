@@ -4,6 +4,15 @@ Behaviour is driven by Turn.role, not by benchmark:
     ingest : agent.observe(turn); hidden state of the utterance; never scored
     query  : retrieve -> generate -> hidden state of the response -> score; NO write-back
     turn   : retrieve -> (tool replay) -> generate -> hidden state -> write -> score if scorable
+
+Hidden states: a backend with `supports_hidden_states = False` (vLLM) records none; the turn's
+hidden_state_source is then "deferred".
+
+Parallel sessions (execution setting, environment): ADAMEM_SESSION_WORKERS=N > 1 runs N session
+groups at once in threads, for a backend that batches concurrent requests (vLLM). Sessions with the
+same metadata["source_session_id"] (AdaMem tasks replaying one conversation) form one group and run
+in order, so a response cache can reuse their shared prefix. Every session's run is unchanged and
+independent (own agent, folder and checkpoints); only the wall-clock order differs.
 """
 from __future__ import annotations
 
@@ -11,6 +20,7 @@ import json
 import os
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -161,6 +171,7 @@ def run_single(session: TaskSession, strategy: str, seed: int, agent_builder: Ca
 
     agent = agent_builder(strategy)
     agent.reset()
+    hs_supported = getattr(llm, "supports_hidden_states", True)
     if can_resume_turn:
         agent.restore_state(last_checkpoint)
     replayer = ToolReplayer(session, strict=tool_strict)
@@ -183,13 +194,16 @@ def run_single(session: TaskSession, strategy: str, seed: int, agent_builder: Ca
 
             if turn.role == "ingest":
                 key = turn.metadata.get("hidden_state_cache_key", (session.session_id, turn.turn_id))
-                if hs_cache is not None and key in hs_cache:
+                if not hs_supported:
+                    hs_source = "deferred"
+                elif hs_cache is not None and key in hs_cache:
                     hidden_state = hs_cache[key]
+                    hs_source = "observation"
                 else:
                     hidden_state = llm.extract_hidden_state("", turn.observation).vector
                     if hs_cache is not None:
                         hs_cache[key] = hidden_state
-                hs_source = "observation"
+                    hs_source = "observation"
                 write_records, generation = agent.observe(turn)
                 if generation is not None:
                     t_gen = generation.generation_latency_ms
@@ -202,8 +216,11 @@ def run_single(session: TaskSession, strategy: str, seed: int, agent_builder: Ca
                     context = context + "\n" + "\n".join(parts)
                 generation = agent.generate(turn, context)
                 t_gen = generation.generation_latency_ms
-                hidden_state = llm.extract_hidden_state(generation.prompt, generation.response).vector
-                hs_source = "response"
+                if hs_supported:
+                    hidden_state = llm.extract_hidden_state(generation.prompt, generation.response).vector
+                    hs_source = "response"
+                else:
+                    hs_source = "deferred"
                 if turn.writes_after:
                     write_records = agent.write(turn, generation)
 
@@ -308,6 +325,11 @@ def run_phase1(sessions: list[TaskSession], seeds: list[int], strategies: list[s
                progress: bool = False, judge_llm: Optional[LLMBackend] = None) -> list[dict[str, Any]]:
     comparisons = []
     hs_cache: dict = {}  # custom task episodes share source conversation turns
+    workers = session_workers()
+    if workers > 1:
+        return _run_phase1_parallel(sessions, seeds, strategies, agent_builder, llm, experiments_root,
+                                    config, config_hash, tool_strict, write_comparisons, resume, progress,
+                                    judge_llm, hs_cache, workers)
     for session in sessions:
         session.validate()
         for seed in seeds:
@@ -315,6 +337,57 @@ def run_phase1(sessions: list[TaskSession], seeds: list[int], strategies: list[s
                                      config_hash, tool_strict, hs_cache, resume, progress, judge_llm)
                        for s in strategies}
             comparison = compare_strategies(f"{session.session_id}__seed{seed}", results)
+            if write_comparisons:
+                path = experiments_root / "processed" / session.benchmark / f"{session.session_id}__seed{seed}__comparison.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "w") as f:
+                    json.dump(comparison, f, indent=2)
+            comparisons.append(comparison)
+    return comparisons
+
+
+SESSION_WORKERS_ENV = "ADAMEM_SESSION_WORKERS"
+
+
+def session_workers() -> int:
+    raw = os.environ.get(SESSION_WORKERS_ENV, "").strip()
+    try:
+        return max(1, int(raw)) if raw else 1
+    except ValueError as exc:
+        raise ValueError(f"{SESSION_WORKERS_ENV}={raw!r} is not an integer") from exc
+
+
+def session_group_key(session: TaskSession) -> str:
+    return str(session.metadata.get("source_session_id") or session.session_id)
+
+
+def _run_phase1_parallel(sessions, seeds, strategies, agent_builder, llm, experiments_root, config, config_hash,
+                         tool_strict, write_comparisons, resume, progress, judge_llm, hs_cache, workers):
+    """run_phase1 with session groups in a thread pool (see the module docstring)."""
+    groups: dict[str, list[TaskSession]] = {}
+    for session in sessions:
+        session.validate()
+        groups.setdefault(session_group_key(session), []).append(session)
+
+    def run_group(group: list[TaskSession]) -> dict[tuple[str, int], dict[str, Any]]:
+        out = {}
+        for session in group:
+            for seed in seeds:
+                out[(session.session_id, seed)] = {
+                    s: run_single(session, s, seed, agent_builder, llm, experiments_root, config, config_hash,
+                                  tool_strict, hs_cache, resume, progress, judge_llm) for s in strategies}
+        return out
+
+    if progress:
+        print(f"[parallel] {len(sessions)} sessions in {len(groups)} groups, {workers} workers", flush=True)
+    results: dict[tuple[str, int], dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="session") as pool:
+        for part in pool.map(run_group, groups.values()):
+            results.update(part)
+    comparisons = []
+    for session in sessions:
+        for seed in seeds:
+            comparison = compare_strategies(f"{session.session_id}__seed{seed}", results[(session.session_id, seed)])
             if write_comparisons:
                 path = experiments_root / "processed" / session.benchmark / f"{session.session_id}__seed{seed}__comparison.json"
                 path.parent.mkdir(parents=True, exist_ok=True)

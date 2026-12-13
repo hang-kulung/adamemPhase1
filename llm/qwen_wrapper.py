@@ -48,6 +48,12 @@ class GenerationResult:
     # Which attention kernel produced it (CUDA QwenBackend only, see QwenBackend._run_attention):
     # "default", "memory_efficient" (long sequence) or "memory_efficient_after_oom".
     attention_kernel: Optional[str] = None
+    # Why generation ended (vLLM backend): "stop" (end-of-text or a stop string) or "length"
+    # (the max_new_tokens cap). None where the backend does not report it.
+    finish_reason: Optional[str] = None
+    # True when the response came from the response cache (llm/vllm_backend.py): an identical
+    # earlier request (same model, prompt and decoding settings, greedy) already produced it.
+    cache_hit: bool = False
 
 
 @dataclass
@@ -68,6 +74,9 @@ def file_sha256(path: str | Path) -> str:
 
 class LLMBackend(ABC):
     hidden_dim: int
+    # False for backends that cannot return hidden states (vLLM); the runner then records no
+    # hidden state for the turn (hidden_state_source "deferred") instead of calling it.
+    supports_hidden_states: bool = True
 
     @abstractmethod
     def generate(self, prompt: str | list[dict[str, str]], max_new_tokens: int,
@@ -304,6 +313,10 @@ def build_backend(config):
     m = config["model"]
     if m.get("generation_backend") == "mock":
         return MockBackend()
+    if m.get("generation_backend") == "vllm":
+        # A vLLM OpenAI-compatible server holding the merged model; endpoint from the environment.
+        from llm.vllm_backend import VllmBackend
+        return VllmBackend.from_model_config(m)
     if m.get("generation_backend") == "remote":
         # Same QwenBackend, hosted by remote/qwen_server.py; endpoint comes from .env.
         from llm.remote_backend import RemoteQwenBackend, model_spec_from_config

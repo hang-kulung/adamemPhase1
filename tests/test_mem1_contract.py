@@ -38,7 +38,7 @@ class Mem1ContractTests(unittest.TestCase):
         cls.contract = Mem1Contract.load(CONTRACT_PATH)
 
     def test_contract_loads_and_rejects_malformed_files(self):
-        self.assertEqual(self.contract.data["contract_version"], "v1.2")
+        self.assertEqual(self.contract.data["contract_version"], "v1.3")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "bad.yaml"
             path.write_text("input_tags: [\n", encoding="utf-8")

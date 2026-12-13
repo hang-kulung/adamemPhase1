@@ -51,10 +51,20 @@ DEMO_SESSION = Path(__file__).resolve().parent / "demo_session.json"
 
 # --- model check / switch --------------------------------------------------------------
 def check_model(strategy: str, config_path: Optional[str | Path] = None) -> dict[str, Any]:
-    """Compare the model loaded on the Colab server with the one `strategy` needs."""
+    """Compare the model loaded on the Colab server (or the vLLM server) with the one `strategy` needs."""
     from llm.remote_backend import RemoteClient
     config = load_agent_models(config_path)
     expected = spec_for_agent(config, strategy)
+    if expected.get("serving") == "vllm":
+        from llm.vllm_backend import VllmBackend, VllmBackendError
+        try:
+            VllmBackend.from_model_config(expected)
+            match, detail = True, "vLLM server holds this merge"
+        except VllmBackendError as exc:
+            match, detail = False, str(exc)
+        return {"strategy": strategy, "expected": expected, "loaded": None,
+                "expected_description": describe(expected), "loaded_description": detail,
+                "match": match, "server_busy": None}
     status = RemoteClient().health()
     loaded = status.get("loaded_model")
     return {"strategy": strategy, "expected": expected, "loaded": loaded,
@@ -66,8 +76,15 @@ def build_llm(strategy: str, config: dict[str, Any], *, mock: bool, switch_model
     """Mock backend, or the Colab model after checking (or switching to) the right one."""
     if mock:
         return MockBackend()
-    from llm.remote_backend import RemoteQwenBackend
     spec = spec_for_agent(config, strategy)
+    if spec.get("serving") == "vllm":
+        # Served by vLLM (merged fp16 weights, Kaggle 2x T4), not the Colab Transformers server:
+        # nothing to switch; the backend refuses a server that holds another adapter.
+        from llm.vllm_backend import VllmBackend
+        backend = VllmBackend.from_model_config(spec)
+        print(f"[{strategy}] model on vLLM: {describe(spec)}", flush=True)
+        return backend
+    from llm.remote_backend import RemoteQwenBackend
     backend = RemoteQwenBackend(spec, switch=switch_model)   # raises ModelMismatchError if wrong
     print(f"[{strategy}] model on Colab: {describe(spec)}", flush=True)
     return backend
@@ -80,7 +97,9 @@ def build_agent(strategy: str, llm: LLMBackend, embedder, config: dict[str, Any]
         contract_path = Path(a["contract_file"])
         contract = Mem1Contract.load(contract_path if contract_path.is_absolute() else ROOT / contract_path)
         return MEM1Agent(llm, a["is_state_max_tokens"], a["max_new_tokens"], a["temperature"],
-                         contract=contract, benchmark=benchmark, model_key=a["model"])
+                         contract=contract, benchmark=benchmark, model_key=a["model"],
+                         query_max_new_tokens=a.get("query_max_new_tokens"),
+                         ingest_framing=a.get("ingest_framing"))
     if strategy == "rag":
         return RAGAgent(llm, embedder, top_k=a["top_k"], max_new_tokens=a["max_new_tokens"],
                         temperature=a["temperature"])

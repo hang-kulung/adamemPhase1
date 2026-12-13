@@ -12,10 +12,10 @@ data and all results stay on your machine.
 
 **Phase 1 agents and models** (`configs/agent_models.yaml`):
 
-| Agent | Model (4-bit NF4 on the Colab T4) | System prompt | Input / answer format |
+| Agent | Model | System prompt | Input / answer format |
 |---|---|---|---|
-| MEM1 | **fine-tuned**: base `Qwen/Qwen2.5-7B` + our LoRA adapter (`weights/best_adapter`) | the SFT training prompt (`agents/mem1/prompts/instruction_tuned.md`) | exact SFT layout; reply `<IS>…</IS><output>…</output>` |
-| RAG | plain base `Qwen/Qwen2.5-7B` | `agents/rag/prompts/system.md` | tagged text, answer written into a prefilled `<output>` |
+| MEM1 | **fine-tuned**: base `Qwen/Qwen2.5-7B` + our LoRA adapter, SFT run 4 (`weights/best_adapter_run04`), merged into fp16 and served by vLLM on Kaggle 2× T4 ([2.12](#212-whole-benchmark-runs-on-kaggle-2-t4)); run 3 (`weights/best_adapter`, 4-bit) for the earlier runs | the SFT training prompt (`agents/mem1/prompts/instruction_tuned.md`) | exact SFT layout; reply `<IS>…</IS><output>…</output>` |
+| RAG | plain base `Qwen/Qwen2.5-7B`, 4-bit NF4 | `agents/rag/prompts/system.md` | tagged text, answer written into a prefilled `<output>` |
 | Episodic | plain base `Qwen/Qwen2.5-7B` | `agents/episodic/prompts/system.md` | same as RAG |
 
 Only one model is loaded at a time; each agent has its own entry point that checks (and on
@@ -475,6 +475,23 @@ python scripts/kaggle_agent_runs.py fetch        # after a session: download + m
 python scripts/kaggle_agent_runs.py resume       # push the next session (continues the same stamp)
 ```
 
+**MEM1 (SFT run 4) on vLLM.** `--plan mem1-pilot` / `--plan mem1-full --mem1-ingest F` run MEM1
+alone. The notebook merges the adapter into the fp16 base (`remote/merge_adapter.py`, which checks
+greedy agreement with the unmerged adapter and writes `merge_meta.json` with the adapter hash),
+installs vLLM and starts one OpenAI-compatible server on both GPUs (tensor parallel 2, prefix
+caching, custom all-reduce off, `max_model_len` 10,240; `--enforce-eager` if CUDA-graph capture
+fails). The driver runs `--workers` sessions at once against it (`ADAMEM_SESSION_WORKERS`).
+- **Ingest framing.** `tool_result` (observation as a `read_observation` result, the contract
+  default) or `user_observation` (`<user>` = `Observation: …`, the SFT v2 LongMemEval layout;
+  folders `…__agents_obs__<stamp>/`). The pilot runs both on the Nov 30 MEM1 pilot subset.
+- **Response cache.** Greedy responses are stored in `<folder>/cache/mem1_responses.sqlite`;
+  AdaMem tasks replaying one conversation reuse its ingest steps (27,812 → 2,661 generations on
+  the main subset). Each turn records `cache_hit`, `finish_reason` and `hit_token_cap`.
+- **Budgets.** Ingest stops at `</IS>` or 2,048 new tokens, questions at 2,560 (`agents.mem1`). A
+  runaway `<IS>` that hits the cap keeps the previous state.
+- **No hidden states** for MEM1 (vLLM does not return them; `hidden_state_source: deferred`).
+- MEM1 runs fp16 here while RAG/Episodic ran 4-bit NF4: state it when comparing.
+
 Push once and check the notebook page yourself; do not poll Kaggle continuously (a queued job
 can stay queued). Between sessions only a small resume state is uploaded: finished runs as
 `status/config/metrics.json` stubs, unfinished ones in full. Results land in
@@ -781,7 +798,9 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
 - 4-bit inference has not been compared with the fp16 evaluation from training
   (`scripts/checks/check_adapter_parity.py` exists but has not been run).
 - The custom AdaMem data. It is private and not downloaded by `scripts/download_data.py`.
-- MEM1 on the whole benchmarks; multi-seed runs; judge scoring (AdaMem judge deferred, AMA proxy).
+- MEM1 (SFT run 4) on the benchmarks: the vLLM setup is ready and mock/fake-server tested; the
+  pilot (both ingest framings) is the next run, then the whole benchmarks.
+- Multi-seed runs; judge scoring (AdaMem judge deferred, AMA proxy).
 
 ---
 

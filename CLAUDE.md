@@ -116,25 +116,26 @@ AMA tool traces are replayed. The saved smoke result uses a deterministic proxy,
 
 ## Agents, models and the MEM1 contract
 
-Phase 1 agent setup (`configs/agent_models.yaml`, 4-bit NF4 on a Colab T4, one model loaded at a time):
+Phase 1 agent setup (`configs/agent_models.yaml`):
 
-- MEM1 → fine-tuned model: base `Qwen/Qwen2.5-7B` + LoRA `weights/best_adapter` (SFT run 3 best; needs `peft>=0.22`).
-- RAG and Episodic → plain base `Qwen/Qwen2.5-7B`, each with its own system prompt (`agents/rag/prompts/`, `agents/episodic/prompts/`) in the tagged, prefilled-`<output>` format of `agents/prompting.py`.
+- MEM1 → fine-tuned model: base `Qwen/Qwen2.5-7B` + LoRA `weights/best_adapter_run04` (SFT run 4, 4,096-token rows, data v2 incl. LongMemEval). It is merged into the fp16 base (`remote/merge_adapter.py`, parity-checked; vLLM cannot load the trained `<tool_call>` rows as LoRA) and served by vLLM on Kaggle 2× T4 (`serving: vllm`, `llm/vllm_backend.py`). The backend refuses a server whose `merge_meta.json` names another adapter. Run 3 (`weights/best_adapter`, `mem1_qwen25_7b_lora`, 4-bit NF4 on the Transformers server) is kept for the earlier runs. MEM1 settings (token budgets, `<IS>` budget, ingest framing) live in `agents.mem1` and are copied into each run config by `runner/agent_runs.resolve_model`.
+- RAG and Episodic → plain base `Qwen/Qwen2.5-7B` in 4-bit NF4 on the Transformers server (Colab T4 / Kaggle), each with its own system prompt (`agents/rag/prompts/`, `agents/episodic/prompts/`) in the tagged, prefilled-`<output>` format of `agents/prompting.py`.
 - Entry points: `entrypoints/mem1.py`, `rag.py`, `episodic.py` (`python -m entrypoints.<agent> [--check-model|--switch-model|--mock|--session-file F]`). Each checks which model the Colab server holds; the server switches only on `/load` and answers 409 otherwise.
 - No agent loop in Phase 1. A MEM1 tool call at query time is a format failure.
 
-MEM1 contract (`configs/mem1_contract.yaml` v1.2, `agents/mem1/contract.py`):
+MEM1 contract (`configs/mem1_contract.yaml` v1.3, `agents/mem1/contract.py`):
 
 - The system prompt `agents/mem1/prompts/instruction_tuned.md` is the SFT training prompt byte-for-byte; the loader checks its SHA-256.
 - Raw-text input (no chat template) in the SFT layout: `<system>`, `<user>`, `<tools>`, `<context>`, `<IS>`, then optionally the re-sent `<tool_call>` (four newlines after `</IS>`) and `<tool_result>`. Verified against all SFT rows by `scripts/checks/check_mem1_render_vs_sft.py`.
-- Ingest: `<user>` is the fixed text in `agents/mem1/prompts/ingest_user.txt`; the observation is the result of a host-executed `read_observation` call; only `<IS>` is kept and anything after it is logged, never executed.
+- Ingest, two framings (`ingest.framings`, run config `mem1.ingest_framing`): `tool_result` — `<user>` is the fixed text in `agents/mem1/prompts/ingest_user.txt` and the observation is the result of a host-executed `read_observation` call; `user_observation` — `<user>` is `Observation: ` + the observation, no tools (the SFT v2 LongMemEval layout). Generation stops at `</IS>`; only `<IS>` is kept and anything after it is logged, never executed.
+- Only exactly one non-empty, **closed** `<IS>` replaces the state; an `<IS>` cut off at the token cap (runaway) keeps the previous state and is never repaired.
 - Benchmark rules (turn metadata `benchmark_rule`, set on every MAB/AMA turn) are appended to each agent's system block after its own system prompt; never to `<user>`.
 - Query: question in `<user>`, `{"tools":[]}`, `{}` context, current `<IS>`; the answer is `<output>`; the generated state is discarded.
 - Tag names and rules live in the YAML and prompt files, not in Python.
 
 Benchmarks on the agent models: `configs/phase1_<benchmark>_agents.yaml` (`model: {source: agent_models}`, resolved per `--strategy` by `runner/agent_runs.py`) and `scripts/run_agent_benchmarks.py`, which runs every benchmark for MEM1, then RAG, then Episodic into one folder per benchmark with `--raw-only`. The AdaMem judge is deferred there (`evaluation.judge_model: deferred`). The older `llm/model_registry.py` routing and the Instruct-model benchmark configs are kept for the older runs.
 
-Whole-benchmark runs (`configs/phase1_<benchmark>_agents_full.yaml`, driver `--full`) run on Kaggle 2× T4 via `scripts/kaggle_agent_runs.py` (`ship --new`, `fetch`, `resume`; README §2.12). Push once; do not poll Kaggle continuously. On CUDA, sequences over 6,144 tokens use the memory-efficient SDPA kernel with expanded K/V heads, and shorter ones that run out of memory on the default kernel are retried once on it (`QwenBackend._run_attention`); the kernel is recorded per generation as `attention_kernel`.
+Whole-benchmark runs (`configs/phase1_<benchmark>_agents_full.yaml`, driver `--full`) run on Kaggle 2× T4 via `scripts/kaggle_agent_runs.py` (`ship --new [--plan full|mem1-pilot|mem1-full]`, `fetch`, `resume`; README §2.12). MEM1 runs use `--workers N` (sessions in parallel threads; AdaMem tasks of one source session stay in order), a greedy response cache per folder (`cache/mem1_responses.sqlite`, reused steps marked `cache_hit`), and record no hidden states (`hidden_state_source: deferred`). Push once; do not poll Kaggle continuously. On CUDA, sequences over 6,144 tokens use the memory-efficient SDPA kernel with expanded K/V heads, and shorter ones that run out of memory on the default kernel are retried once on it (`QwenBackend._run_attention`); the kernel is recorded per generation as `attention_kernel`.
 
 ## Environment and commands
 

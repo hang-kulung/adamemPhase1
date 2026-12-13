@@ -1,4 +1,4 @@
-"""Config-driven renderer and parser for the MEM1 contract (v1.2, SFT training layout).
+"""Config-driven renderer and parser for the MEM1 contract (v1.3, SFT training layout).
 
 This module does not call a model or execute tools. Tag names, input order,
 allowed output sections, and validation rules are read from the YAML contract.
@@ -114,6 +114,11 @@ def _validate_contract(data: Any) -> dict[str, Any]:
         _require(isinstance(data.get(section), dict), f"{section} must be a mapping")
     _require(data["query"].get("answer_tag") in alternatives,
              "query.answer_tag must be a response alternative")
+    framings = data["ingest"].get("framings", {"tool_result": {}})
+    _require(isinstance(framings, dict) and framings and set(framings) <= {"tool_result", "user_observation"},
+             "ingest.framings must map tool_result / user_observation to settings")
+    _require(data["ingest"].get("default_framing", "tool_result") in framings,
+             "ingest.default_framing must be one of ingest.framings")
     return data
 
 
@@ -274,6 +279,23 @@ class Mem1Contract:
         tag = self.tool_call_tag
         return f"<{tag}>{compact_json({'name': name, 'arguments': dict(arguments)})}</{tag}>"
 
+    def ingest_framing(self, requested: Optional[str] = None) -> str:
+        """The ingest framing to use: `requested` (run config) or the contract default."""
+        framings = self.data["ingest"].get("framings", {"tool_result": {}})
+        name = requested or self.data["ingest"].get("default_framing", "tool_result")
+        if name not in framings:
+            raise ContractError(f"unknown ingest framing {name!r}; the contract defines {sorted(framings)}")
+        return name
+
+    def observation_user_text(self, observation: str) -> str:
+        """<user> content of a user_observation ingest turn."""
+        settings = self.data["ingest"]["framings"]["user_observation"] or {}
+        return f"{settings.get('user_prefix', 'Observation: ')}{observation}"
+
+    def ingest_stop(self) -> list[str]:
+        """Stop strings for ingest generation: the closing state tag when stop_after_state is on."""
+        return [f"</{self.state_tag}>"] if self.data["ingest"].get("stop_after_state") else []
+
     def observation_tool(self) -> dict[str, Any]:
         return dict(self.data["ingest"]["observation_tool"])
 
@@ -351,8 +373,13 @@ class Mem1Contract:
                               for name in alternatives}
         return ParsedContinuation(continuation, blocks, malformed, state_values, alternative_values)
 
-    def validate(self, continuation: str) -> dict[str, Any]:
-        """Return strict/lenient format flags and detailed contract diagnostics."""
+    def validate(self, continuation: str, mode: Optional[str] = None) -> dict[str, Any]:
+        """Return strict/lenient format flags and detailed contract diagnostics.
+
+        mode="ingest" with ingest.stop_after_state: generation stopped at </IS>, so a reply that is
+        exactly one <IS>...</IS> (no response alternative) is strictly valid. `state_closed` says
+        whether there is exactly one <IS> and it is closed: only such a state may replace the
+        agent's memory (an <IS> cut off at the token cap is never repaired)."""
         parsed = self.parse_continuation(continuation)
         output = self.data["output_tags"]
         validator = self.data["validator"]["strict"]
@@ -366,9 +393,15 @@ class Mem1Contract:
         state_root = len([b for b in state_blocks if b.depth == 0]) == len(state_blocks)
         alternative_root = len([b for b in alternative_blocks if b.depth == 0]) == len(alternative_blocks)
         state_nonempty = any(value.strip() for value in parsed.state_values)
+        state_only = (mode == "ingest" and bool(self.data["ingest"].get("stop_after_state"))
+                      and not alternative_blocks)
+        if state_only:
+            alternative_count_ok = exclusive_ok = True
 
         root_order = [b.name for b in root_blocks]
         order_spec = output["order"]
+        if state_only:
+            order_spec = [part for part in order_spec if part != "response_alternative"]
         expected_order: list[set[str]] = []
         for part in order_spec:
             if part == "response_alternative":
@@ -446,6 +479,7 @@ class Mem1Contract:
             "format_ok": format_ok,
             "lenient_ok": lenient_ok,
             "n_is": len(state_blocks),
+            "state_closed": len(state_blocks) == 1 and state_blocks[0].closed,
             "has_tool_call": bool(parsed.alternative_values.get(output.get("tool_call_tag"))),
             "has_output": bool(parsed.alternative_values.get(self.data["query"].get("answer_tag"))),
             "tag_order_ok": order_ok,

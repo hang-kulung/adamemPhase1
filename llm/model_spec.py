@@ -6,10 +6,14 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 SPEC_KEYS = ("name", "hf_name", "device", "dtype", "quantization", "attn_implementation",
-             "adapter_path", "adapter_sha256", "prompt_format")
+             "adapter_path", "adapter_sha256", "prompt_format", "serving")
 DEFAULTS = {"name": None, "device": "cuda", "dtype": "float16", "quantization": "none",
             "attn_implementation": "sdpa", "adapter_path": None, "adapter_sha256": None,
-            "prompt_format": "chat"}
+            "prompt_format": "chat", "serving": "transformers"}
+# How the model is served: "transformers" = remote/qwen_server.py (QwenBackend, also local runs);
+# "vllm" = a vLLM OpenAI-compatible server holding the adapter merged into the fp16 base
+# (llm/vllm_backend.py; remote/merge_adapter.py makes the merged weights).
+SERVINGS = ("transformers", "vllm")
 # Fields that decide which weights/format are in memory. `name` is a label and the adapter
 # path differs between machines, so neither is part of the identity.
 IDENTITY_KEYS = ("hf_name", "dtype", "quantization", "adapter_sha256", "prompt_format")
@@ -31,6 +35,8 @@ def normalize_model_spec(spec: Any) -> dict[str, Any]:
         raise ValueError("a model with an adapter needs adapter_sha256")
     if out["prompt_format"] not in ("raw", "chat"):
         raise ValueError(f"prompt_format must be 'raw' or 'chat', got {out['prompt_format']!r}")
+    if out["serving"] not in SERVINGS:
+        raise ValueError(f"serving must be one of {SERVINGS}, got {out['serving']!r}")
     return out
 
 

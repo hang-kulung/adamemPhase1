@@ -1,10 +1,14 @@
 # Phase 1 agents and the model each one runs on.
 #
-# MEM1 runs on the fine-tuned model (base Qwen2.5-7B + our LoRA adapter, SFT run 3 best
-# checkpoint). RAG and Episodic run on the plain base Qwen2.5-7B. Both are 4-bit NF4 so they
-# fit a Colab T4; only one is loaded at a time (switching reloads from the VM's disk).
+# MEM1 runs on the fine-tuned model: base Qwen2.5-7B + our LoRA adapter. Since 2026-12-11 that is
+# SFT run 4 (weights/best_adapter_run04, trained at 4,096 tokens on data v2 incl. LongMemEval),
+# merged into the fp16 base and served by vLLM on Kaggle 2x T4 (serving: vllm). Run 3
+# (weights/best_adapter, 4-bit NF4 on the Transformers server) is kept for the earlier runs.
+# RAG and Episodic run on the plain base Qwen2.5-7B in 4-bit NF4 on the Transformers server.
 #
-# Used by the agent entry points (entrypoints/) and by the Colab notebook preload.
+# Used by the agent entry points (entrypoints/), the Colab/Kaggle notebooks and, for benchmark
+# configs with `model: {source: agent_models}`, by runner/agent_runs.py:resolve_model, which also
+# copies the `agents.mem1` settings below into the run config (so they are part of its hash).
 
 models:
   qwen25_7b_base:
@@ -15,7 +19,7 @@ models:
     device: cuda
     attn_implementation: sdpa
     prompt_format: raw
-  mem1_qwen25_7b_lora:
+  mem1_qwen25_7b_lora:                   # SFT run 3 (2,048-token training rows)
     hf_name: Qwen/Qwen2.5-7B
     adapter_path: weights/best_adapter   # relative to the repo root (local and on the VM)
     quantization: 4bit
@@ -23,6 +27,15 @@ models:
     device: cuda
     attn_implementation: sdpa
     prompt_format: raw
+  mem1_run04:                            # SFT run 4 (4,096-token rows, data v2)
+    hf_name: Qwen/Qwen2.5-7B
+    adapter_path: weights/best_adapter_run04
+    quantization: none                   # merged into the fp16 base (remote/merge_adapter.py)
+    dtype: float16
+    device: cuda
+    attn_implementation: sdpa
+    prompt_format: raw
+    serving: vllm
 
 embedding:            # RAG / Episodic retrieval, computed by the same Colab server
   backend: remote
@@ -30,10 +43,12 @@ embedding:            # RAG / Episodic retrieval, computed by the same Colab ser
 
 agents:
   mem1:
-    model: mem1_qwen25_7b_lora
+    model: mem1_run04
     contract_file: configs/mem1_contract.yaml
-    max_new_tokens: 1024
-    is_state_max_tokens: 512
+    max_new_tokens: 2048          # ingest cap (<IS> only; a runaway <IS> stops here)
+    query_max_new_tokens: 2560    # question: <IS> + <output>
+    is_state_max_tokens: 1000     # run 4's <IS> budget; larger states are flagged, not cut
+    ingest_framing: tool_result   # tool_result | user_observation (contract v1.3, ingest.framings)
     temperature: 0.0
   rag:
     model: qwen25_7b_base

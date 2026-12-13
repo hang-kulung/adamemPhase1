@@ -25,6 +25,17 @@ step's console output is saved to <folder>/logs/<strategy>.log.
     python scripts/run_agent_benchmarks.py --full --strategies rag episodic --benchmarks ama
                                                                    # whole benchmark (configs/phase1_<b>_agents_full.yaml,
                                                                    # folders outputs/<benchmark>__agents_full__<stamp>/)
+    python scripts/run_agent_benchmarks.py --strategies mem1 --mem1-ingest user_observation --workers 48
+                                                                   # MEM1 on vLLM (ADAMEM_VLLM_URL): the other ingest
+                                                                   # framing (folders ...__agents_obs__<stamp>/), 48
+                                                                   # sessions at once
+
+MEM1 options: --mem1-ingest picks the ingest framing (configs/mem1_contract.yaml ingest.framings);
+it is written into the run config, and user_observation gets its own folders (variant suffix
+_obs). --workers runs that many sessions at once (ADAMEM_SESSION_WORKERS; only useful with a
+batching server such as vLLM). For MEM1, greedy responses are cached in
+<folder>/cache/mem1_responses.sqlite (ADAMEM_RESPONSE_CACHE), so AdaMem tasks that replay the same
+conversation reuse its ingest steps; each reused step is marked cache_hit.
 
 A strategy already recorded as completed in a folder's run_info.json is skipped, and one that
 was started but not completed (interrupted, or failed e.g. because Colab stopped the VM) is run
@@ -35,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -43,6 +55,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from llm.agent_models import load_agent_models  # noqa: E402
+from runner.agent_runs import MEM1_INGEST_ENV, MEM1_INGEST_FRAMINGS, agent_variant  # noqa: E402
+from runner.experiment_runner import SESSION_WORKERS_ENV  # noqa: E402
 from runner.output_layout import run_folder_name  # noqa: E402
 
 BENCHMARKS = {   # short name -> (runner, config, benchmark name used in folder names)
@@ -64,12 +79,14 @@ def run_status(folder: Path, strategy: str) -> str | None:
     return info.get("runs", {}).get(strategy, {}).get("status")
 
 
-def run_step(cmd: list[str], log_path: Path) -> int:
+def run_step(cmd: list[str], log_path: Path, env: dict[str, str] | None = None) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"\n$ {' '.join(cmd)}\n")
+        if env:
+            log.write("  env: " + " ".join(f"{k}={v}" for k, v in sorted(env.items())) + "\n")
         proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1)
+                                text=True, bufsize=1, env={**os.environ, **(env or {})})
         assert proc.stdout is not None
         for line in proc.stdout:
             sys.stdout.write(line)
@@ -85,10 +102,18 @@ def main() -> int:
     ap.add_argument("--mock", action="store_true", help="mock model + hash embeddings; no Colab")
     ap.add_argument("--full", action="store_true",
                     help="whole benchmarks: configs/phase1_<benchmark>_agents_full.yaml, variant agents_full")
+    ap.add_argument("--mem1-ingest", choices=MEM1_INGEST_FRAMINGS,
+                    help="MEM1 ingest framing (default: configs/agent_models.yaml agents.mem1.ingest_framing); "
+                         "user_observation writes to ..._obs folders")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="sessions run at once (needs a batching server, i.e. vLLM for MEM1)")
     args = ap.parse_args()
 
     stamp = args.stamp or time.strftime("%Y%m%d-%H%M%S")
-    variant = "agents_full" if args.full else "agents"
+    # Always pass the framing explicitly, so an inherited environment variable cannot put a run
+    # into a folder named after the other framing.
+    mem1_ingest = args.mem1_ingest or load_agent_models()["agents"]["mem1"].get("ingest_framing", "tool_result")
+    variant = agent_variant(args.full, mem1_ingest if "mem1" in args.strategies else None)
     folders = {b: ROOT / "outputs" / run_folder_name(BENCHMARKS[b][2], variant, args.mock, stamp)
                for b in args.benchmarks}
     print(f"[agents] stamp {stamp}; order: " + " -> ".join(args.strategies), flush=True)
@@ -110,9 +135,13 @@ def main() -> int:
             cmd = [sys.executable, runner, "--config", config, "--strategy", strategy,
                    "--output-dir", str(folder), "--raw-only"] + (["--mock"] if args.mock else []) \
                 + (["--resume"] if status is not None else [])
+            env = {SESSION_WORKERS_ENV: str(max(1, args.workers))}
+            if strategy == "mem1":
+                env["ADAMEM_RESPONSE_CACHE"] = str(folder / "cache" / "mem1_responses.sqlite")
+                env[MEM1_INGEST_ENV] = mem1_ingest
             print(f"\n[agents] ===== {label} -> {folder.relative_to(ROOT)}", flush=True)
             t0 = time.time()
-            code = run_step(cmd, folder / "logs" / f"{strategy}.log")
+            code = run_step(cmd, folder / "logs" / f"{strategy}.log", env)
             status = "ok" if code == 0 else f"FAILED (exit {code})"
             results.append((label, f"{status}, {(time.time() - t0) / 60:.1f} min"))
             print(f"[agents] {label}: {status}", flush=True)

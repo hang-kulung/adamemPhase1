@@ -1,19 +1,21 @@
 """MEM1 agent: one compact <IS> working state, rewritten by the fine-tuned model.
 
 Runs on the fine-tuned model (base Qwen2.5-7B + LoRA) with the exact SFT input layout and
-system prompt (configs/mem1_contract.yaml, agents/mem1/prompts/instruction_tuned.md).
+system prompt (configs/mem1_contract.yaml v1.3, agents/mem1/prompts/instruction_tuned.md).
 
 Every call  : a benchmark rule (turn metadata "benchmark_rule", MAB/AMA) is appended to the
               system block after the SFT prompt.
-Ingest turn : <user> = the fixed ingest instruction (prompts/ingest_user.txt); the observation arrives as the result of a host-executed `read_observation`
-              call (the host writes both the <tool_call> and the <tool_result>). The model
-              returns <IS>...</IS> plus one of <tool_call>/<output>; MEM1 keeps the new <IS>.
+Ingest turn : framing `tool_result` (default): <user> = the fixed ingest instruction
+              (prompts/ingest_user.txt); the observation arrives as the result of a host-executed
+              `read_observation` call (the host writes both the <tool_call> and the <tool_result>).
+              Framing `user_observation`: <user> = "Observation: " + the observation, no tools
+              (the SFT v2 LongMemEval layout). Generation stops at </IS>; MEM1 keeps the new <IS>.
               Anything after </IS> is logged and never executed.
 Query turn  : <user> = question, <tools> = {"tools":[]}, <context> = {}, <IS> = current state.
               The answer is the <output> block. The state the model writes here is discarded,
               so every question sees the same post-ingest memory. There is no agent loop in
               Phase 1: a tool call at query time is a format failure.
-A reply without exactly one non-empty <IS> keeps the previous state (logged, never repaired).
+A reply without exactly one non-empty, closed <IS> keeps the previous state (logged, never repaired).
 """
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ from schema.task_session import Turn
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONTRACT = ROOT / "configs" / "mem1_contract.yaml"
-INTERFACE = "mem1_contract_v1_2"
+INTERFACE = "mem1_contract_v1_3"
 
 
 def _approx_token_count(text: str) -> int:
@@ -43,13 +45,16 @@ class MEM1Agent(MemoryAgent):
     def __init__(self, llm: LLMBackend, is_state_max_tokens: int = 512,
                  max_new_tokens: int = 512, temperature: float = 0.0,
                  contract: Optional[Mem1Contract] = None, benchmark: Optional[str] = None,
-                 model_key: Optional[str] = None):
+                 model_key: Optional[str] = None, query_max_new_tokens: Optional[int] = None,
+                 ingest_framing: Optional[str] = None):
         self.llm = llm
         self.is_state_max_tokens = is_state_max_tokens
-        self.max_new_tokens = max_new_tokens
+        self.max_new_tokens = max_new_tokens                        # ingest cap
+        self.query_max_new_tokens = query_max_new_tokens or max_new_tokens
         self.temperature = temperature
         self.contract = contract or Mem1Contract.load(DEFAULT_CONTRACT)
         self.contract.system_prompt()   # fail now if the SFT prompt file was edited
+        self.ingest_framing = self.contract.ingest_framing(ingest_framing)
         self.benchmark = benchmark
         self.model_key = model_key
         self.reset()
@@ -79,11 +84,16 @@ class MEM1Agent(MemoryAgent):
         return _approx_token_count(text)
 
     # --- inputs ---------------------------------------------------------------
-    def _ingest_values(self, turn: Turn) -> tuple[dict[str, Any], str]:
+    def _ingest_values(self, turn: Turn) -> tuple[dict[str, Any], Optional[str]]:
         data = self.contract.data
         ingest = data["ingest"]
-        tool = self.contract.observation_tool()
         bindings = data["input_sources"]
+        if self.ingest_framing == "user_observation":
+            # SFT v2 LongMemEval layout: the observation is the <user> message, no tools.
+            return {ingest["user_source"]: self.contract.observation_user_text(turn.observation),
+                    bindings["tools"]: {"tools": []},
+                    bindings["state"]: self._is_state}, None
+        tool = self.contract.observation_tool()
         values = {ingest["user_source"]: self.contract.ingest_user_text(),
                   bindings["tools"]: {"tools": [tool]},
                   bindings["state"]: self._is_state,
@@ -96,7 +106,7 @@ class MEM1Agent(MemoryAgent):
 
     # --- generation -----------------------------------------------------------
     def _diagnostics(self, response: str, mode: str) -> dict[str, Any]:
-        result = self.contract.validate(response)
+        result = self.contract.validate(response, mode=mode)
         has_tool_call = result["has_tool_call"]
         if mode == "query" and has_tool_call:
             # No agent loop in Phase 1: a tool call at query time is a format failure.
@@ -111,6 +121,7 @@ class MEM1Agent(MemoryAgent):
             "tool_call_at_query": bool(mode == "query" and has_tool_call),
             "retry_used": False,
             "interface_mode": INTERFACE,
+            "ingest_framing": self.ingest_framing if mode == "ingest" else None,
             "model_key": self.model_key,
             "state_token_count": parsed_state_tokens,
             "state_length_exceeded": parsed_state_tokens > self.is_state_max_tokens,
@@ -125,18 +136,28 @@ class MEM1Agent(MemoryAgent):
             values, previous_call = self._ingest_values(turn)
             prompt = self.contract.render(values, mode="ingest", previous_tool_call=previous_call,
                                           system_rule=rule)
+            budget, stop = self.max_new_tokens, self.contract.ingest_stop()
         else:
             prompt = self.contract.render(self._query_values(turn), mode="query", system_rule=rule)
-        generated = self.llm.generate(prompt, self.max_new_tokens, self.temperature)
+            budget, stop = self.query_max_new_tokens, []
+        generated = self.llm.generate(prompt, budget, self.temperature, stop=stop or None)
         diagnostics = self._diagnostics(generated.response, mode)
         trained_len = self.contract.data["generation"].get("trained_max_seq_len")
-        prompt_tokens = generated.prompt_tokens
+        prompt_tokens, completion_tokens = generated.prompt_tokens, generated.completion_tokens
         diagnostics.update({
             "prompt_tokens": prompt_tokens,
-            "completion_tokens": generated.completion_tokens,
+            "completion_tokens": completion_tokens,
             "attention_kernel": generated.attention_kernel,
-            "over_trained_length": (prompt_tokens + self.max_new_tokens > trained_len
+            "finish_reason": generated.finish_reason,
+            "hit_token_cap": (generated.finish_reason == "length" if generated.finish_reason is not None
+                              else None),
+            "cache_hit": generated.cache_hit,
+            "max_new_tokens": budget,
+            # The actual sequence (prompt + reply) against the length the adapter was trained on.
+            "over_trained_length": (prompt_tokens + (completion_tokens or 0) > trained_len
                                     if prompt_tokens is not None and trained_len else None),
+            "prompt_over_trained_length": (prompt_tokens > trained_len
+                                           if prompt_tokens is not None and trained_len else None),
         })
         return GenerationRecord(turn.turn_id, prompt, generated.response,
                                 generated.generation_latency_ms, strategy_specific=diagnostics)
@@ -157,8 +178,9 @@ class MEM1Agent(MemoryAgent):
         details = generation.strategy_specific
         previous = self._is_state
         parsed = details.get("parsed_is", "")
-        # Only exactly one non-empty <IS> block may replace the previous working state.
-        state_ok = details.get("n_is") == 1 and bool(parsed.strip())
+        # Only exactly one non-empty, CLOSED <IS> block may replace the previous working state. An
+        # <IS> cut off at the token cap (a runaway) is a format failure: the old state is kept.
+        state_ok = details.get("n_is") == 1 and bool(details.get("state_closed")) and bool(parsed.strip())
         if state_ok:
             self._is_state = parsed.strip()
         details["state_updated"] = state_ok
@@ -196,4 +218,6 @@ def build_mem1_agent(llm: LLMBackend, params: dict[str, Any], registry_content: 
     model_key = (registry_content or {}).get("agents", {}).get("mem1")
     return MEM1Agent(llm, params.get("is_state_max_tokens", 512), params.get("max_new_tokens", 512),
                      temperature, contract=Mem1Contract.load(contract_path),
-                     benchmark=benchmark, model_key=model_key)
+                     benchmark=benchmark, model_key=model_key,
+                     query_max_new_tokens=params.get("query_max_new_tokens"),
+                     ingest_framing=params.get("ingest_framing"))

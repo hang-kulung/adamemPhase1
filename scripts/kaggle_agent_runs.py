@@ -1,10 +1,13 @@
 #!/usr/bin/env python
-"""Run the RAG + Episodic benchmark runs on Kaggle (2x T4), download them, and keep restarting.
+"""Run the agent benchmark runs on Kaggle (2x T4), download them, and keep restarting.
 
-One Kaggle notebook (built from remote/kaggle_agent_runs_notebook.py) runs everything: it starts
-one Qwen server per GPU on localhost and calls scripts/run_agent_benchmarks.py for RAG on GPU 0
-and Episodic on GPU 1, with resume. It stops at plan.stop_after_hours (before Kaggle's 12 h
-session limit) and saves outputs_runNN.tar.gz. This script:
+One Kaggle notebook (built from remote/kaggle_agent_runs_notebook.py) runs everything with resume:
+  * RAG + Episodic (plans full, smoke): one Qwen server per GPU on localhost; RAG on GPU 0 and
+    Episodic on GPU 1 through scripts/run_agent_benchmarks.py.
+  * MEM1 (plans mem1-pilot, mem1-full): the run-4 adapter merged into the fp16 base and served by
+    vLLM on both GPUs; the driver runs many sessions at once (--workers).
+It stops at plan.stop_after_hours (before Kaggle's 12 h session limit) and saves
+outputs_runNN.tar.gz. This script:
 
     ship      pack code + data + adapter into the private dataset <user>/adamem-phase1-bundle,
               write plan.json + resume state into <user>/adamem-phase1-progress, push the notebook
@@ -16,6 +19,9 @@ session limit) and saves outputs_runNN.tar.gz. This script:
 
     python scripts/kaggle_agent_runs.py loop                      # the full plan (new stamp)
     python scripts/kaggle_agent_runs.py loop --smoke              # LoCoMo conv-26 only, short check
+    python scripts/kaggle_agent_runs.py ship --new --plan mem1-pilot
+                                                                  # MEM1 pilot, both ingest framings
+    python scripts/kaggle_agent_runs.py ship --new --plan mem1-full --mem1-ingest tool_result
     python scripts/kaggle_agent_runs.py status
 
 The resume state sent back to Kaggle is small: for a finished strategy run only status.json,
@@ -45,7 +51,8 @@ KAGGLE = os.environ.get("KAGGLE_CLI") or shutil.which("kaggle") or str(Path.home
 BUNDLE_SLUG, PROGRESS_SLUG, KERNEL_SLUG = "adamem-phase1-bundle", "adamem-phase1-progress", "adamem-phase1-agent-runs"
 KERNEL_TITLE = "AdaMem Phase1 Agent Runs"
 CODE_DIRS = ["agents", "benchmarks", "comparison", "configs", "db", "entrypoints", "evaluator", "labeling", "llm",
-             "logging_", "remote", "runner", "schema", "scripts", "tools", "weights/best_adapter"]
+             "logging_", "remote", "runner", "schema", "scripts", "tools", "weights/best_adapter",
+             "weights/best_adapter_run04"]
 SKIP_PARTS = {"__pycache__", "runs", ".pytest_cache"}
 SKIP_SUFFIXES = {".pyc", ".sqlite", ".ipynb"}
 SKIP_NAMES = {"Accurate_Retrieval.parquet", "Long_Range_Understanding.parquet", "Test_Time_Learning.parquet",
@@ -56,6 +63,29 @@ FULL_PLAN = {"strategies": ["rag", "episodic"], "model": "qwen25_7b_base",
                        {"full": True, "benchmarks": ["ama", "mab", "locomo", "adamem"]}],  # whole benchmarks
              "stop_after_hours": 11.0}
 SMOKE_PLAN = {**FULL_PLAN, "steps": [{"full": False, "benchmarks": ["locomo"]}], "stop_after_hours": 1.0}
+# MEM1 (SFT run 4) on vLLM: the adapter is merged into the fp16 base and served on both GPUs.
+_MEM1 = {"strategies": ["mem1"], "model": "mem1_run04", "serving": "vllm",
+         "adapter_path": "weights/best_adapter_run04", "workers": 48, "max_model_len": 10240,
+         "gpu_util": 0.92, "vllm_pip": "vllm==0.35.0"}   # the version of the SFT closed-loop eval (T4-tested)
+# Pilot: the Nov 30 MEM1 pilot subset (configs/phase1_<b>_agents.yaml) in both ingest framings,
+# run side by side against the one server.
+MEM1_PILOT_PLAN = {**_MEM1, "parallel_steps": True, "stop_after_hours": 4.0,
+                   "steps": [{"full": False, "benchmarks": ["locomo", "mab", "ama", "adamem"], "mem1_ingest": f}
+                             for f in ("tool_result", "user_observation")]}
+
+
+def mem1_full_plan(framing: str) -> dict:
+    """Whole benchmarks, one framing (chosen from the pilot)."""
+    return {**_MEM1, "stop_after_hours": 11.0,
+            "steps": [{"full": True, "benchmarks": ["locomo", "ama", "mab", "adamem"], "mem1_ingest": framing}]}
+
+
+def plan_for(args) -> dict:
+    if args.plan == "mem1-full" and not args.mem1_ingest:
+        raise SystemExit("--plan mem1-full needs --mem1-ingest tool_result|user_observation")
+    return {"full": FULL_PLAN, "smoke": SMOKE_PLAN, "mem1-pilot": MEM1_PILOT_PLAN,
+            "mem1-full": mem1_full_plan(args.mem1_ingest) if args.plan == "mem1-full" else None}[
+        "smoke" if args.smoke else args.plan]
 
 
 # --- helpers -------------------------------------------------------------------
@@ -200,8 +230,9 @@ def add_resume_state(tar: tarfile.TarFile, folder: Path) -> tuple[int, int]:
     for path in sorted(folder.iterdir()):
         if path.is_file():
             tar.add(path, arcname=f"adamem_progress/outputs/{folder.name}/{path.name}")
-    if (folder / "logs").is_dir():
-        tar.add(folder / "logs", arcname=f"adamem_progress/outputs/{folder.name}/logs")
+    for sub in ("logs", "cache"):          # cache: MEM1 response cache, so resumed AdaMem tasks reuse it
+        if (folder / sub).is_dir():
+            tar.add(folder / sub, arcname=f"adamem_progress/outputs/{folder.name}/{sub}")
     for status_path in sorted(folder.glob("raw/*/*/*/seed*/status.json")):
         run = status_path.parent
         arc = f"adamem_progress/outputs/{folder.name}/{run.relative_to(folder)}"
@@ -292,7 +323,7 @@ def gpu_quota_left() -> float | None:
 
 # --- fetch + merge ---------------------------------------------------------------
 def fetch(state: dict, user: str) -> dict | None:
-    dest = STATE_DIR / "downloads" / f"run{state['run_index']:02d}"
+    dest = STATE_DIR / "downloads" / f"{state['stamp']}_run{state['run_index']:02d}"
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     say(f"downloading kernel output to {dest.relative_to(ROOT)}")
@@ -323,10 +354,12 @@ def fetch(state: dict, user: str) -> dict | None:
 # --- commands --------------------------------------------------------------------
 def cmd_ship(args, state: dict, user: str) -> None:
     if not state.get("stamp") or args.new:
-        state = {"stamp": time.strftime("%Y%m%d-%H%M%S"), "plan": SMOKE_PLAN if args.smoke else FULL_PLAN,
-                 "bundle_sha256": state.get("bundle_sha256")}
-        write_state(state)
-        say(f"new stamp {state['stamp']} ({'smoke' if args.smoke else 'full'} plan)")
+        plan = plan_for(args)
+        state = {"stamp": time.strftime("%Y%m%d-%H%M%S"), "plan": plan, "plan_name": args.plan,
+                 "bundle_sha256": state.get("bundle_sha256"), "pushed_at": None,
+                 "fetched": False}
+        STATE_PATH.write_text(json.dumps({**read_state(), **state}, indent=2))   # replace, not merge, the plan
+        say(f"new stamp {state['stamp']} ({'smoke' if args.smoke else args.plan} plan)")
     ship_bundle(state, user)
     ship_progress(state, user)
     push_kernel(state, user)
@@ -396,6 +429,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=("ship", "status", "fetch", "resume", "loop"))
     ap.add_argument("--smoke", action="store_true", help="with a new stamp: LoCoMo conv-26 only (short check)")
+    ap.add_argument("--plan", choices=("full", "smoke", "mem1-pilot", "mem1-full"), default="full",
+                    help="with a new stamp: what to run (default: RAG + Episodic whole benchmarks)")
+    ap.add_argument("--mem1-ingest", choices=("tool_result", "user_observation"),
+                    help="ingest framing for --plan mem1-full")
     ap.add_argument("--new", action="store_true", help="start a new stamp even if one is in progress")
     ap.add_argument("--poll", type=int, default=300, help="seconds between kernel status checks (loop)")
     ap.add_argument("--min-quota", type=float, default=1.5, help="stop when less GPU quota (hours) is left")

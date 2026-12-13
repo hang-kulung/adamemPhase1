@@ -25,12 +25,27 @@ from the raw folders.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from llm.agent_models import load_agent_models, spec_for_agent
 
 SESSIONS_FILE = "agent_run_sessions.json"
+# MEM1 settings copied from configs/agent_models.yaml (agents.mem1) into the run config's `mem1`
+# block, so the config hash and config.json record the exact MEM1 behaviour.
+MEM1_SETTINGS = ("max_new_tokens", "query_max_new_tokens", "is_state_max_tokens", "ingest_framing")
+# Execution-time choice of the MEM1 ingest framing (scripts/run_agent_benchmarks.py --mem1-ingest).
+# It is written into the config before hashing, so the two framings never share a config hash.
+MEM1_INGEST_ENV = "ADAMEM_MEM1_INGEST_FRAMING"
+MEM1_INGEST_FRAMINGS = ("tool_result", "user_observation")
+
+
+def agent_variant(full: bool, mem1_ingest: Optional[str] = None) -> str:
+    """Run-folder variant: agents / agents_full, plus `_obs` for MEM1's user_observation framing
+    (so the two ingest framings never share a folder)."""
+    base = "agents_full" if full else "agents"
+    return base + ("_obs" if mem1_ingest == "user_observation" else "")
 
 
 def uses_agent_models(config: dict[str, Any]) -> bool:
@@ -54,11 +69,22 @@ def resolve_model(config: dict[str, Any], strategy: Optional[str], *, mock: bool
     common = {"source": "agent_models", "agent_model": model_key,
               "temperature": block.get("temperature", 0.0),
               "max_new_tokens": block.get("max_new_tokens", 256)}
+    if strategy == "mem1":
+        mem1 = dict(config.get("mem1") or {})
+        mem1.update({k: v for k, v in agents["agents"]["mem1"].items() if k in MEM1_SETTINGS})
+        framing = os.environ.get(MEM1_INGEST_ENV)
+        if framing:
+            if framing not in MEM1_INGEST_FRAMINGS:
+                raise SystemExit(f"{MEM1_INGEST_ENV}={framing!r}; expected one of {MEM1_INGEST_FRAMINGS}")
+            mem1["ingest_framing"] = framing
+        config["mem1"] = mem1
     if mock:
         config["model"] = {"generation_backend": "mock", "hf_name": "mock", **common}
         return
     spec = spec_for_agent(agents, strategy)
-    config["model"] = {**spec, "generation_backend": "remote", **common}
+    # "remote" = remote/qwen_server.py (Transformers); "vllm" = a vLLM server (llm/vllm_backend.py).
+    backend = "vllm" if spec.get("serving") == "vllm" else "remote"
+    config["model"] = {**spec, "generation_backend": backend, **common}
 
 
 def freeze_sessions(run_dir: Path, session_ids: Iterable[str], benchmark: str) -> None:

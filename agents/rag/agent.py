@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+import threading
+
 import numpy as np
 
 from agents import prompting
@@ -45,13 +47,40 @@ class BGEEmbedder:
         return self.model.encode(text, normalize_embeddings=True).astype(np.float32)
 
 
+class _LazyEmbedder:
+    """Builds the real embedder on first use. Benchmark scripts build the embedder up front, but
+    MEM1 never embeds; a MEM1-only session (vLLM on Kaggle) has no embedding server to connect to."""
+
+    def __init__(self, factory):
+        self._factory, self._impl = factory, None
+        self._lock = threading.Lock()
+
+    def _get(self):
+        with self._lock:
+            if self._impl is None:
+                self._impl = self._factory()
+            return self._impl
+
+    @property
+    def dim(self) -> int:
+        return self._get().dim
+
+    def encode(self, text: str) -> np.ndarray:
+        return self._get().encode(text)
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+
 def build_embedder(embedding_cfg):
     if embedding_cfg.get("model") == "hash":
         return SimpleEmbedder(dim=embedding_cfg.get("dim", 384))
     if embedding_cfg.get("backend") == "remote":
-        from llm.remote_backend import RemoteEmbedder
-        return RemoteEmbedder(embedding_cfg["model"])
-    return BGEEmbedder(embedding_cfg["model"])
+        def remote():
+            from llm.remote_backend import RemoteEmbedder
+            return RemoteEmbedder(embedding_cfg["model"])
+        return _LazyEmbedder(remote)
+    return _LazyEmbedder(lambda: BGEEmbedder(embedding_cfg["model"]))
 
 
 class _FlatIndex:

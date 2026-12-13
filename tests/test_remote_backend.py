@@ -142,7 +142,9 @@ def test_dotenv_and_config_dispatch(server, tmp_path, monkeypatch):
 
     backend = build_backend({"model": {**SPEC, "generation_backend": "remote"}})
     assert isinstance(backend, RemoteQwenBackend) and backend.spec == model_spec_from_config(SPEC)
-    assert isinstance(build_embedder({"model": "BAAI/bge-small-en-v1.5", "backend": "remote"}), RemoteEmbedder)
+    lazy = build_embedder({"model": "BAAI/bge-small-en-v1.5", "backend": "remote"})
+    assert lazy._impl is None                         # no server call until the embedder is used
+    assert lazy.dim == 384 and isinstance(lazy._impl, RemoteEmbedder)
     # --mock rewrites embedding.model to "hash"; that must still win over backend: remote.
     assert isinstance(build_embedder({"model": "hash", "backend": "remote"}), SimpleEmbedder)
 

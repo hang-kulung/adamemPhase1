@@ -155,6 +155,9 @@ def model_server(monkeypatch, tmp_path):
     adapter.mkdir()
     (adapter / "adapter_model.safetensors").write_bytes(b"dummy adapter")
     config["models"]["mem1_qwen25_7b_lora"]["adapter_path"] = str(adapter)
+    # This test covers the Colab Transformers server, so MEM1 uses the run-3 entry here
+    # (run 4 is served by vLLM; see tests/test_mem1_vllm.py).
+    config["agents"]["mem1"]["model"] = "mem1_qwen25_7b_lora"
     config_path = tmp_path / "agent_models.yaml"
     config_path.write_text(yaml.safe_dump(config))
     yield config_path, loads

@@ -1,13 +1,18 @@
 # %% [markdown]
-# # AdaMem Phase 1: RAG + Episodic benchmark runs (Kaggle, 2x T4)
+# # AdaMem Phase 1: agent benchmark runs (Kaggle, 2x T4)
 #
 # Generated into a notebook and pushed by `scripts/kaggle_agent_runs.py`; do not edit on Kaggle.
 #
-# * Inputs (private datasets): `adamem-phase1-bundle` (code, configs, benchmark data, adapter) and
+# * Inputs (private datasets): `adamem-phase1-bundle` (code, configs, benchmark data, adapters) and
 #   `adamem-phase1-progress` (`plan.json` + the results of earlier sessions, for resume).
-# * One AdaMem Qwen server (`remote/qwen_server.py`, base Qwen2.5-7B 4-bit + BGE) per GPU, on
-#   localhost. RAG runs against GPU 0 and Episodic against GPU 1 in parallel, through the normal
-#   driver `scripts/run_agent_benchmarks.py` (same code path as the Colab runs).
+# * `plan.serving == "transformers"` (RAG + Episodic): one AdaMem Qwen server
+#   (`remote/qwen_server.py`, base Qwen2.5-7B 4-bit + BGE) per GPU, on localhost. RAG runs against
+#   GPU 0 and Episodic against GPU 1 in parallel.
+# * `plan.serving == "vllm"` (MEM1): the plan's adapter is merged into the fp16 base
+#   (`remote/merge_adapter.py`, parity-checked), then one vLLM OpenAI server holds it on both GPUs
+#   (tensor parallel 2, prefix caching). The driver runs many sessions at once against it.
+# * Every step goes through the normal driver `scripts/run_agent_benchmarks.py` (same code path as
+#   the Colab runs).
 # * Every step runs with resume: finished sessions are reused, interrupted ones continue from
 #   their turn checkpoints. Work stops at `plan.stop_after_hours` so the outputs can be packed
 #   before Kaggle's 12 h session limit; the next session (pushed by the local script) continues.
@@ -63,8 +68,13 @@ def sh(cmd: str) -> None:
     subprocess.run(cmd, shell=True, check=True)
 
 
-sh(f"{sys.executable} -m pip install -q 'peft==0.22.0' bitsandbytes accelerate sentence-transformers "
-   "tiktoken nltk pyarrow pyyaml")
+SERVING = plan.get("serving", "transformers")
+if SERVING == "vllm":   # merge needs transformers + peft (>= 0.22 for the tag-token rows); vLLM comes after
+    sh(f"{sys.executable} -m pip install -q --upgrade transformers 'peft==0.22.0' accelerate safetensors "
+       "tiktoken nltk pyarrow pyyaml")
+else:
+    sh(f"{sys.executable} -m pip install -q 'peft==0.22.0' bitsandbytes accelerate sentence-transformers "
+       "tiktoken nltk pyarrow pyyaml")
 from huggingface_hub import snapshot_download  # noqa: E402
 
 t = time.time()
@@ -82,6 +92,17 @@ GPUS = [l for l in subprocess.run(["nvidia-smi", "-L"], capture_output=True, tex
 print("\n".join(GPUS))
 assert GPUS, "no GPU: push with --accelerator NvidiaTeslaT4"
 
+MERGED = Path("/tmp/merged_mem1")     # ~15 GB, outside /kaggle/working (not saved)
+if SERVING == "vllm":
+    t = time.time()
+    sh(f"cd {REPO} && {sys.executable} remote/merge_adapter.py --adapter {plan['adapter_path']} --out {MERGED} "
+       f"2>&1 | grep -v -E 'it/s]|s/it]' | tee -a {LOGS}/merge.log")
+    assert (MERGED / "merge_meta.json").is_file(), "merge failed; see logs/merge.log"
+    print(f"merged in {time.time() - t:.0f}s:", (MERGED / "merge_meta.json").read_text())
+    sh(f"{sys.executable} -m pip install -q {plan.get('vllm_pip', 'vllm')}")   # brings its own torch
+    sh(f"{sys.executable} -c \"import vllm, torch, transformers; print('vllm', vllm.__version__, '| torch', "
+       f"torch.__version__, '| transformers', transformers.__version__)\" | tee -a {LOGS}/versions.log")
+
 # %%
 # 3. One Qwen server per GPU (base model + BGE), localhost only
 import urllib.request  # noqa: E402
@@ -93,6 +114,38 @@ TOKEN = secrets.token_urlsafe(24)
 SPEC = json.dumps(model_spec(load_agent_models(REPO / "configs/agent_models.yaml"), plan["model"], REPO))
 EMBEDDER = plan.get("embedder", "BAAI/bge-small-en-v1.5")
 servers: dict[int, subprocess.Popen] = {}
+VLLM_PORT, VLLM_NAME = 8000, "mem1"
+
+
+def start_vllm(eager: bool = False) -> None:
+    """One vLLM OpenAI server on all GPUs (settings as in the SFT closed-loop evaluation)."""
+    old = servers.get(0)
+    if old is not None and old.poll() is None:
+        os.killpg(old.pid, signal.SIGKILL)
+        time.sleep(10)
+    cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--model", str(MERGED),
+           "--served-model-name", VLLM_NAME, "--dtype", "float16", "--tensor-parallel-size", str(len(GPUS)),
+           "--max-model-len", str(plan.get("max_model_len", 10240)),
+           "--gpu-memory-utilization", str(plan.get("gpu_util", 0.92)), "--enable-prefix-caching",
+           "--disable-custom-all-reduce", "--generation-config", "vllm", "--seed", "0",
+           "--host", "127.0.0.1", "--port", str(VLLM_PORT)] + (["--enforce-eager"] if eager else [])
+    servers[0] = subprocess.Popen(cmd, cwd=REPO, stdout=open(LOGS / "vllm_server.log", "a"),
+                                  stderr=subprocess.STDOUT, start_new_session=True,
+                                  env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    t = time.time()
+    while True:
+        if servers[0].poll() is not None:
+            raise RuntimeError(f"vLLM server exited ({servers[0].returncode}); see logs/vllm_server.log")
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{VLLM_PORT}/v1/models", timeout=20) as r:
+                info = json.loads(r.read())["data"][0]
+            print(f"[vllm] ready in {time.time() - t:.0f}s: {info['id']} max_model_len={info.get('max_model_len')}"
+                  f"{' (eager)' if eager else ''}", flush=True)
+            return
+        except Exception:
+            if time.time() - t > 2400:
+                raise RuntimeError("vLLM server not ready after 40 min")
+            time.sleep(15)
 
 
 def health(port: int) -> dict:
@@ -127,9 +180,18 @@ def start_server(gpu: int) -> None:
             time.sleep(10)
 
 
-N_GPU = min(len(GPUS), len(plan["strategies"]))
-for g in range(N_GPU):          # one at a time: limits the host-RAM peak while weights load
-    start_server(g)
+if SERVING == "vllm":
+    N_GPU = 1                   # one server on both GPUs; one worker thread drives it
+    try:
+        start_vllm()
+    except RuntimeError as exc:  # CUDA-graph capture can fail on T4; eager mode is the fallback
+        print(f"[vllm] {exc}; retrying with --enforce-eager", flush=True)
+        start_vllm(eager=True)
+    start_server = lambda gpu: start_vllm(eager=True)   # noqa: E731  (restart after a crash)
+else:
+    N_GPU = min(len(GPUS), len(plan["strategies"]))
+    for g in range(N_GPU):      # one at a time: limits the host-RAM peak while weights load
+        start_server(g)
 
 # %%
 # 4. Run the plan until done or until the stop time
@@ -149,12 +211,17 @@ def run_step(gpu: int, strategy: str, step: dict) -> str:
     """One driver call (one strategy, the step's benchmarks); restarts a dead server up to 3 times."""
     port = 8765 + gpu
     cmd = [sys.executable, "scripts/run_agent_benchmarks.py", "--stamp", plan["stamp"], "--strategies", strategy,
-           "--benchmarks", *step["benchmarks"]] + (["--full"] if step.get("full") else [])
+           "--benchmarks", *step["benchmarks"]] + (["--full"] if step.get("full") else []) \
+        + (["--mem1-ingest", step["mem1_ingest"]] if step.get("mem1_ingest") else [])
     env = {**os.environ, "ADAMEM_REMOTE_URL": f"http://127.0.0.1:{port}", "ADAMEM_REMOTE_TOKEN": TOKEN,
            "ADAMEM_REMOTE_PROXY": "", "PYTHONUNBUFFERED": "1", "CUDA_VISIBLE_DEVICES": ""}
+    if SERVING == "vllm":
+        cmd += ["--workers", str(plan.get("workers", 32))]
+        env.update({"ADAMEM_VLLM_URL": f"http://127.0.0.1:{VLLM_PORT}", "ADAMEM_VLLM_MODEL": VLLM_NAME})
+    log_name = f"driver_{strategy}" + (f"_{step['mem1_ingest']}" if step.get("mem1_ingest") else "")
     for attempt in range(4):
         log(f"GPU {gpu} {strategy}: {' '.join(cmd[2:])} (attempt {attempt + 1})")
-        with open(LOGS / f"driver_{strategy}.log", "a") as out:
+        with open(LOGS / f"{log_name}.log", "a") as out:
             proc = subprocess.Popen(cmd, cwd=REPO, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
             while proc.poll() is None:
                 time.sleep(20)
@@ -182,17 +249,21 @@ def run_step(gpu: int, strategy: str, step: dict) -> str:
     return "server_failed"
 
 
-def worker(gpu: int, strategies: list[str]) -> None:
-    for step in plan["steps"]:
+def worker(gpu: int, strategies: list[str], steps: list[dict]) -> None:
+    for step in steps:
         for strategy in strategies:
             if run_step(gpu, strategy, step) in ("stopped", "server_failed"):
                 return
 
 
-assign = {g: plan["strategies"][g::N_GPU] for g in range(N_GPU)}
-print("GPU assignment:", assign)
+if SERVING == "vllm" and plan.get("parallel_steps"):
+    # independent steps (e.g. the two MEM1 ingest framings) share the one vLLM server at once
+    jobs = [(0, plan["strategies"], [step]) for step in plan["steps"]]
+else:
+    jobs = [(g, plan["strategies"][g::N_GPU], plan["steps"]) for g in range(N_GPU)]
+print("jobs:", [(g, s, [st.get("mem1_ingest") or st["benchmarks"] for st in steps]) for g, s, steps in jobs])
 try:
-    threads = [threading.Thread(target=worker, args=(g, s)) for g, s in assign.items()]
+    threads = [threading.Thread(target=worker, args=job) for job in jobs]
     for th in threads:
         th.start()
     for th in threads:
@@ -204,13 +275,15 @@ finally:
 
 # %%
 # 5. Summary and packed outputs
+from runner.agent_runs import agent_variant  # noqa: E402
 from runner.output_layout import run_folder_name  # noqa: E402
 
 SHORT = {"adamem": "adamem", "ama": "ama_bench", "mab": "memoryagentbench", "locomo": "locomo"}
 expected = []
 for step in plan["steps"]:
+    variant = agent_variant(bool(step.get("full")), step.get("mem1_ingest") if "mem1" in plan["strategies"] else None)
     for b in step["benchmarks"]:
-        folder = run_folder_name(SHORT[b], "agents_full" if step.get("full") else "agents", False, plan["stamp"])
+        folder = run_folder_name(SHORT[b], variant, False, plan["stamp"])
         expected += [(folder, s) for s in plan["strategies"]]
 statuses = {}
 for folder, strategy in expected:
