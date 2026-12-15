@@ -1,0 +1,61 @@
+{
+  "version": "ama_judge_prompts_v2",
+  "answer": [
+    {
+      "task_type": "spider2",
+      "task_context": "List the five customers with the highest total order value in 2021.",
+      "question": "At step 4, what exact SQL did the agent run?",
+      "gold": "Step 4 ran: SELECT \"customer_id\", SUM(\"amount\") AS total FROM SHOP.PUBLIC.ORDERS WHERE \"order_year\" = 2021 GROUP BY \"customer_id\" ORDER BY total DESC LIMIT 5. This aggregated the order amounts per customer so the top spenders could be ranked.",
+      "answer": "The agent ran execute_sql: SELECT customer_id, SUM(amount) AS total FROM SHOP.PUBLIC.ORDERS WHERE order_year = 2021 GROUP BY customer_id ORDER BY total DESC LIMIT 5",
+      "output": {"score": 5, "reason": "The query matches the gold in every clause; the missing explanation was not asked for and the quoting and tool prefix do not matter."}
+    },
+    {
+      "task_type": "spider2",
+      "task_context": "Count the transactions sent to a given address during January 2023.",
+      "question": "At step 9, what SQL did the agent run and what count did it obtain?",
+      "gold": "Step 9 ran SELECT COUNT(*) FROM CHAIN.PUBLIC.TRANSFERS WHERE \"to_address\" = '0xabc1' AND \"ts\" >= '2023-01-01' AND \"ts\" < '2023-02-01', which returned 4,812.",
+      "answer": "SELECT COUNT(*) FROM CHAIN.PUBLIC.TRANSFERS WHERE \"to_address\" = '0xabc1' AND \"ts\" >= '2023-01-01' AND \"ts\" < '2023-02-01'",
+      "output": {"score": 3, "reason": "The SQL is correct, but the question also asks for the count (4,812), which the answer omits."}
+    },
+    {
+      "task_type": "spider2",
+      "task_context": "Find patents granted in the US in 2019 with kind code B2.",
+      "question": "At step 6, what exact SQL did the agent execute, including all filters?",
+      "gold": "SELECT \"publication_number\", \"grant_date\" FROM PATENTS.PUBLIC.PUBLICATIONS WHERE \"country_code\" = 'US' AND \"kind_code\" = 'B2' AND \"grant_year\" = 2019 LIMIT 10",
+      "answer": "SELECT \"publication_number\", \"grant_date\" FROM PATENTS.PUBLIC.PUBLICATIONS WHERE \"country_code\" = 'US' AND \"kind_code\" = 'B1' LIMIT 10",
+      "output": {"score": 1, "reason": "The table and columns match, but the kind code is B1 instead of B2 and the grant_year = 2019 filter is missing."}
+    },
+    {
+      "task_type": "webarena",
+      "task_context": "Find the price of the cheapest blue backpack in the store and add it to the cart.",
+      "question": "After the search at step 3, what was the price of the first product listed?",
+      "gold": "The first result after searching 'blue backpack' was the 'Trailhead Daypack - Blue', listed at $34.99.",
+      "answer": "It cost $34.99.",
+      "output": {"score": 5, "reason": "The question asks for the price, and $34.99 matches the gold; the product name was not asked for."}
+    },
+    {
+      "task_type": "webarena",
+      "task_context": "Change the shipping address on the most recent order.",
+      "question": "What error did the agent see when it first tried to save the new address?",
+      "gold": "The form showed 'Please enter a valid ZIP code' because the ZIP field was left empty.",
+      "answer": "The page showed an error that the phone number field was invalid.",
+      "output": {"score": 0, "reason": "The gold error concerns the ZIP code; the answer names a different field, which contradicts the gold."}
+    },
+    {
+      "task_type": "spider2",
+      "task_context": "Compute the share of repositories that use Python.",
+      "question": "At turn 5, what was the state of schema access and what evidence supports it?",
+      "gold": "Schema access was still blocked: turns 2 to 5 each called execute_bash to list the schema and each returned a 500 Internal Server Error.",
+      "answer": "Schema access was failing because the tool kept returning a 500 Internal Server Error on the listing attempts.",
+      "output": {"score": 4, "reason": "The blocked state and the repeated 500 error match the gold; the answer does not say the attempts were turns 2 to 5."}
+    },
+    {
+      "task_type": "spider2",
+      "task_context": "List the ten most viewed articles in March 2022.",
+      "question": "At step 12, which table did the agent query?",
+      "gold": "WIKI.PUBLIC.PAGEVIEWS_2022",
+      "answer": "The trajectory does not record which table was queried at step 12.",
+      "output": {"score": 0, "reason": "The answer gives no table, while the gold names WIKI.PUBLIC.PAGEVIEWS_2022."}
+    }
+  ]
+}

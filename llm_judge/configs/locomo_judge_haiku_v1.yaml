@@ -1,0 +1,16 @@
+# Judge cutoffs and limits for the Claude Haiku judge (llm_judge/).
+# Score classes are unchanged from the Selene bundle (configs/locomo_judge_cutoffs_v1.yaml there);
+# the limits are raised because Haiku has a 1M-token context: excerpts are not dropped below
+# ctx_token_budget (word-count estimate), and max_tokens leaves room for adaptive thinking.
+version: locomo_judge_haiku_v1
+answer:
+  correct_min: 4
+  partial_min: 2
+context:
+  answerable_min: 4
+  partial_min: 2
+sensitivity_thresholds: [3, 4, 5]
+limits:
+  ctx_token_budget: 32000
+  max_tokens: 4096          # api backend: per call, thinking included
+  default_batch_size: 16    # requests sent together; the cache is written after each batch

@@ -1,0 +1,15 @@
+# Judge cutoffs and limits for the Claude Haiku judge (llm_judge/).
+# AMA had no Selene bundle; it uses the upstream yes/no judge prompt (evaluator/ama_judge.py) on Haiku.
+version: ama_judge_haiku_v1
+# AMA keeps the upstream binary verdict: answer_score is 1 (yes) or 0 (no); no context call.
+answer:
+  correct_min: 1
+  partial_min: 1
+context:
+  answerable_min: 4
+  partial_min: 2
+sensitivity_thresholds: [1]
+limits:
+  ctx_token_budget: 0       # no context call
+  max_tokens: 4096          # api backend: per call, thinking included
+  default_batch_size: 16    # requests sent together; the cache is written after each batch

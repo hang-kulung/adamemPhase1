@@ -1,0 +1,15 @@
+# AMA judge v2 for the Claude Haiku judge (llm_judge/): graded 0-5 answer call with a reason,
+# like the LoCoMo/AdaMem bundle prompts, instead of v1's bare yes/no (too strict in the v1 run:
+# answers matching the gold's SQL were marked "no" for lacking the gold's explanation).
+version: ama_judge_haiku_v2
+answer:
+  correct_min: 4
+  partial_min: 2
+context:
+  answerable_min: 4
+  partial_min: 2
+sensitivity_thresholds: [3, 4, 5]
+limits:
+  ctx_token_budget: 0       # no context call
+  max_tokens: 4096          # api backend: per call, thinking included
+  default_batch_size: 16
