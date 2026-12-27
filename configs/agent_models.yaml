@@ -8,7 +8,9 @@
 #
 # Used by the agent entry points (entrypoints/), the Colab/Kaggle notebooks and, for benchmark
 # configs with `model: {source: agent_models}`, by runner/agent_runs.py:resolve_model, which also
-# copies the `agents.mem1` settings below into the run config (so they are part of its hash).
+# copies the `agents.mem1` and `agents.episodic` settings below into the run config (so they are part
+# of its hash). The `episodic` block inside those benchmark configs is the previous version's and is
+# replaced.
 
 models:
   qwen25_7b_base:
@@ -55,11 +57,12 @@ agents:
     top_k: 5
     max_new_tokens: 256
     temperature: 0.0
-  episodic:
+  episodic:                             # Episodic v2 (agents/episodic_v2/)
     model: qwen25_7b_base
     top_k: 5
-    reflection_interval_turns: 5
-    retrieval_weights: {recency: 0.34, relevance: 0.33, importance: 0.33}
+    reflection_importance_threshold: 75  # summarize once ratings since the last summary reach this
+    retrieval_weights: {recency: 0.5, relevance: 3.0, importance: 2.0}
+    recency_decay: 0.99
     max_new_tokens: 256
     reflection_max_new_tokens: 200
     temperature: 0.0

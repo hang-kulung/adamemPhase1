@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agents.episodic.agent import EpisodicAgent
+from agents.episodic_v2.agent import EpisodicV2Agent
 from agents.mem1.agent import MEM1Agent
 from agents.rag.agent import RAGAgent, SimpleEmbedder
 from evaluator.locomo_metrics import score_locomo as S
@@ -58,7 +58,7 @@ def test_rescore_and_analyze():
                    role="query", category="single-hop", metadata={"metric": "locomo_f1", "category_id": 4})
               for j in (1, 2, 3)]
     s = TaskSession("lm3", "locomo", "factual_recall", "dense", turns, metadata={"conv_id": "c3"})
-    b = {"rag": lambda: RAGAgent(llm, emb), "episodic": lambda: EpisodicAgent(llm, emb, 2), "mem1": lambda: MEM1Agent(llm)}
+    b = {"rag": lambda: RAGAgent(llm, emb), "episodic": lambda: EpisodicV2Agent(llm, emb, 2), "mem1": lambda: MEM1Agent(llm)}
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         run_phase1([s], [1], ["rag", "episodic", "mem1"], lambda x: b[x](), llm, root, {"model": {}}, "t")

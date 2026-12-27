@@ -74,6 +74,8 @@ def caller_of_generate() -> tuple[str, str]:
         if isinstance(local_self, MemoryAgent):
             if fn == "_reflect":
                 return local_self.strategy_name, "reflection"
+            if fn == "_store_turn":   # Episodic v2: importance rating of the stored message
+                return local_self.strategy_name, "rating"
             if fn == "_generate":   # MEM1
                 return local_self.strategy_name, frame_info.frame.f_locals.get("mode", "?")
             if fn in ("generate", "observe"):
@@ -143,6 +145,10 @@ def check_calls(bench: str, calls: list[dict], config: dict, rules: Rules) -> No
         system, rest = system_block(c["prompt"])
         if c["who"] == "evaluator":
             rules.check("no judge call during agent runs (AdaMem judge deferred)", False, ex)
+            continue
+        if c["kind"] == "rating":
+            rules.check("Episodic v2 rating prompt carries no benchmark rule and ends with 'Rating:'",
+                        (not rule or rule not in c["prompt"]) and c["prompt"].endswith("\nRating:"), ex)
             continue
         if c["kind"] == "reflection":
             rules.check("reflection prompt carries no benchmark rule", not rule or rule not in c["prompt"], ex)

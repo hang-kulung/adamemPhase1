@@ -11,7 +11,7 @@ This repository does **not** implement the later adaptive selector, routing MLP,
 ### Strategies
 
 1. **Flat RAG** — one memory per ingest observation, BGE embeddings in real runs, hash embeddings in mock runs, top-k cosine/inner-product retrieval.
-2. **Episodic** — episode store plus periodic reflections. Importance is the heuristic score (1–10) by default (`episodic.importance.mode` can select `constant` or `none`); Episodic retrieval normalizes candidates per query.
+2. **Episodic** — the runners use **v2** (`agents/episodic_v2/`): episodic memory with importance-triggered summaries, based on Generative Agents. The LLM rates each message 1-10; when ratings since the last summary reach 75, one call summarizes those messages. Retrieval weights recency/relevance/importance 0.5/3/2 (authors' released code), each normalized per query. Ratings and summaries are reused through `outputs/episodic_cache/`, or `<run folder>/cache/episodic_llm_cache.jsonl` under `scripts/run_agent_benchmarks.py` (real runs only). For the `*_agents*` configs (MAB 512-chunk arms included) the v2 settings come from `agents.episodic` in `configs/agent_models.yaml` and replace the config's own `episodic` block, which still describes the previous version; other configs must be `configs/phase5_*`, and older ones are rejected when Episodic is selected. The previous version is kept unchanged in `agents/episodic/` for reference and is not run. Results of both use the strategy name `episodic`; `_episodic_version: episodic_v2` in the run config marks v2.
 3. **MEM1** — one compact internal state rewritten after ingest, on the fine-tuned model.
 
 All stores are independent. `reset()` must start every strategy from a clean state.
@@ -21,7 +21,7 @@ All stores are independent. `reset()` must start every strategy from a clean sta
 ```text
 schema/               Canonical TaskSession and Turn types and validation
 benchmarks/           LoCoMo, AdaMem, MAB, AMA, and synthetic loaders
-agents/               Shared interface and rag/, episodic/, mem1/ implementations
+agents/               Shared interface and rag/, episodic/ (previous), episodic_v2/ (current), mem1/
 llm/                  Qwen/mock backends and model registry/routing
 runner/               Session -> seed -> strategy loop, checkpoints, resume, logging
 logging_/             ArtifactWriter and raw JSON/NumPy artifacts
@@ -81,7 +81,7 @@ Do not introduce non-deterministic IDs into saved run data.
 - Metric: `evaluator/locomo_metrics.py`, dispatched as `locomo_f1`
 - Rescoring: `scripts/rescore_locomo.py`
 - Analysis: `scripts/analyze_locomo.py`, `scripts/summarize_locomo.py`
-- Config: `configs/phase1_locomo_dev.yaml`
+- Configs: `configs/phase5_locomo_dev.yaml`, `configs/phase5_locomo_episodic_v2_7b.yaml`
 
 Category 5 is excluded in Phase 1 config. LoCoMo is scored primarily with strict/lenient token-F1 diagnostics.
 
@@ -90,7 +90,7 @@ Category 5 is excluded in Phase 1 config. LoCoMo is scored primarily with strict
 - Loader: `benchmarks/adamem.py`
 - Runner/analyzer: `scripts/run_adamem.py`, `scripts/analyze_adamem.py`
 - Metric: `evaluator/adamem_metrics.py`, dispatched as `adamem_hybrid`
-- Configs: `configs/phase1_adamem_dev.yaml`, `configs/phase1_adamem_main.yaml`
+- Configs: `configs/phase5_adamem_dev.yaml` (pilot), `configs/phase5_adamem_episodic_v2_7b.yaml` (main)
 - Data guidance: `benchmarks/adamem/README.md`
 
 The main source set is 646 independent task episodes from 50 sessions. Pilot configs select the separate five-session pilot subset. The configured judge is the same Qwen backbone as the agent and may be biased.
@@ -100,7 +100,7 @@ The main source set is 646 independent task episodes from 50 sessions. Pilot con
 - Loader: `benchmarks/memoryagentbench.py`
 - Runner/analyzer: `scripts/run_mab.py`, `scripts/analyze_mab.py`
 - Metric: `evaluator/mab_metrics.py`, dispatched as `mab_match`
-- Config: `configs/phase1_mab_dev.yaml`
+- Configs: `configs/phase5_mab_dev.yaml`, `configs/phase5_mab_episodic_v2_7b.yaml`
 
 The implemented dev subset is FactConsolidation/Conflict_Resolution. The upstream ingestion chunk size is 4096 tokens. Upstream nominal context length and locally measured context length are not guaranteed to be identical.
 
@@ -110,7 +110,7 @@ The implemented dev subset is FactConsolidation/Conflict_Resolution. The upstrea
 - Runner/analyzer: `scripts/run_ama.py`, `scripts/analyze_ama.py`
 - Metric: `evaluator/ama_metrics.py`, dispatched as `ama_match`
 - Optional judge: `evaluator/ama_judge.py`, `scripts/judge_ama.py`
-- Config: `configs/phase1_ama_dev.yaml`
+- Configs: `configs/phase5_ama_dev.yaml`, `configs/phase5_ama_episodic_v2_7b.yaml`
 
 AMA tool traces are replayed. The saved smoke result uses a deterministic proxy, not an official separate-judge result.
 
@@ -119,7 +119,7 @@ AMA tool traces are replayed. The saved smoke result uses a deterministic proxy,
 Phase 1 agent setup (`configs/agent_models.yaml`):
 
 - MEM1 → fine-tuned model: base `Qwen/Qwen2.5-7B` + LoRA `weights/best_adapter_run04` (SFT run 4, 4,096-token rows, data v2 incl. LongMemEval). It is merged into the fp16 base (`remote/merge_adapter.py`, parity-checked; vLLM cannot load the trained `<tool_call>` rows as LoRA) and served by vLLM on Kaggle 2× T4 (`serving: vllm`, `llm/vllm_backend.py`). The backend refuses a server whose `merge_meta.json` names another adapter. Run 3 (`weights/best_adapter`, `mem1_qwen25_7b_lora`, 4-bit NF4 on the Transformers server) is kept for the earlier runs. MEM1 settings (token budgets, `<IS>` budget, ingest framing) live in `agents.mem1` and are copied into each run config by `runner/agent_runs.resolve_model`.
-- RAG and Episodic → plain base `Qwen/Qwen2.5-7B` in 4-bit NF4 on the Transformers server (Colab T4 / Kaggle), each with its own system prompt (`agents/rag/prompts/`, `agents/episodic/prompts/`) in the tagged, prefilled-`<output>` format of `agents/prompting.py`.
+- RAG and Episodic → plain base `Qwen/Qwen2.5-7B` in 4-bit NF4 on the Transformers server (Colab T4 / Kaggle), each with its own system prompt (`agents/rag/prompts/`, `agents/episodic/prompts/`; Episodic v2 reflections use `agents/episodic_v2/prompts/`) in the tagged, prefilled-`<output>` format of `agents/prompting.py`.
 - Entry points: `entrypoints/mem1.py`, `rag.py`, `episodic.py` (`python -m entrypoints.<agent> [--check-model|--switch-model|--mock|--session-file F]`). Each checks which model the Colab server holds; the server switches only on `/load` and answers 409 otherwise.
 - No agent loop in Phase 1. A MEM1 tool call at query time is a format failure.
 
@@ -183,10 +183,10 @@ Mock runs validate plumbing only. Mock answers, hash embeddings, and mock contra
 ```bash
 python scripts/run_agent_benchmarks.py            # agent models; needs the Colab server
 
-python scripts/run_locomo.py --config configs/phase1_locomo_dev.yaml
-python scripts/run_adamem.py --config configs/phase1_adamem_dev.yaml
-python scripts/run_mab.py --config configs/phase1_mab_dev.yaml
-python scripts/run_ama.py --config configs/phase1_ama_dev.yaml
+python scripts/run_locomo.py --config configs/phase5_locomo_dev.yaml
+python scripts/run_adamem.py --config configs/phase5_adamem_dev.yaml
+python scripts/run_mab.py --config configs/phase5_mab_dev.yaml
+python scripts/run_ama.py --config configs/phase5_ama_dev.yaml
 ```
 
 Before a real run, inspect existing result roots and obtain explicit approval because model work may download weights and consume substantial time/RAM.

@@ -2,6 +2,9 @@
 
     python scripts/checks/check_episodic_scoring.py outputs/*__agents_full__20261201-212801
 
+Covers the previous Episodic version only (agents/episodic/); Episodic v2 runs are counted and
+skipped (their formulas are covered by tests/test_episodic_v2.py).
+
 For every EVALUATED episodic run it recomputes, from writes.json, retrieval.json and
 memory_dump/episodes.sqlite (no model calls):
   A importance     = heuristic score(content, obs_kind, logged maxcos)
@@ -58,9 +61,13 @@ def main() -> None:
         eps, refl_ok, refl_bad, runs, queries = [], 0, 0, 0, 0
         kinds, selected, refl_selected, stored_rows, t_over = Counter(), 0, 0, [], 0
         imp_sd, rec_sd, weights = [], [], Counter()
+        v2_runs = 0
         top_ref, contrib = Counter(), defaultdict(list)
         for d in sorted(root.glob("raw/*/*/episodic/seed*")):
             if (json.loads((d / "status.json").read_text()) or {}).get("status") != "EVALUATED":
+                continue
+            if json.loads((d / "config.json").read_text()).get("_episodic_version"):
+                v2_runs += 1
                 continue
             runs += 1
             writes = json.loads((d / "writes.json").read_text())
@@ -125,6 +132,8 @@ def main() -> None:
                     check("F final score", abs(s - i["score"]) < TOL, ref)
                     for k in ("recency", "relevance", "importance"):
                         contrib[k].append(i[f"normalized_{k}_score"])
+        if v2_runs:
+            out += [f"## {root.name}", "", f"- {v2_runs} Episodic v2 runs skipped", ""]
         if not runs:
             continue
         n = len(eps)

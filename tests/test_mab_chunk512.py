@@ -14,7 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agents.episodic.agent import EpisodicAgent  # noqa: E402
+from agents.episodic_v2.agent import EpisodicV2Agent  # noqa: E402
 from agents.mem1.agent import MEM1Agent  # noqa: E402
 from agents.rag.agent import RAGAgent, SimpleEmbedder  # noqa: E402
 from benchmarks import memoryagentbench as mab  # noqa: E402
@@ -94,7 +94,7 @@ def test_variant_texts_share_the_rule_and_use_each_agent_format():
 def test_variant_prompt_equals_default_prompt_except_for_the_rule(strategy):
     def query_prompt(**kwargs):
         llm, emb = MockBackend(), SimpleEmbedder(16)
-        agent = {"rag": RAGAgent, "episodic": EpisodicAgent}[strategy](llm, emb) if strategy != "mem1" else MEM1Agent(llm)
+        agent = {"rag": RAGAgent, "episodic": EpisodicV2Agent}[strategy](llm, emb) if strategy != "mem1" else MEM1Agent(llm)
         session = _session(**kwargs)
         for turn in session.turns:
             if turn.role == "ingest":

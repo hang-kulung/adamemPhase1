@@ -10,7 +10,7 @@ import benchmarks.ama_bench as ama
 from evaluator.ama_metrics import extract_numbers, score_ama
 from evaluator.ama_judge import build_ama_judge_prompt, parse_ama_judgment
 from evaluator.evaluator import evaluate_turn
-from agents.episodic.agent import EpisodicAgent
+from agents.episodic_v2.agent import EpisodicV2Agent
 from agents.mem1.agent import MEM1Agent
 from agents.rag.agent import RAGAgent, SimpleEmbedder
 from llm.qwen_wrapper import MockBackend
@@ -197,6 +197,6 @@ def test_ama_benchmark_rule_reaches_each_agent_system_prompt():
     query = next(turn for turn in session.turns if turn.role == "query")
     rule = query.metadata["benchmark_rule"]
     llm, embedder = MockBackend(), SimpleEmbedder(8)
-    for agent in (RAGAgent(llm, embedder), EpisodicAgent(llm, embedder), MEM1Agent(llm)):
+    for agent in (RAGAgent(llm, embedder), EpisodicV2Agent(llm, embedder), MEM1Agent(llm)):
         system, rest = agent.generate(query, "Relevant tool output").prompt.split("</system>", 1)
         assert system.endswith("\n\n" + rule + "\n") and rule not in rest

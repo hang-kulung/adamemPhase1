@@ -39,7 +39,8 @@ it is written into the run config, and user_observation gets its own folders (va
 _obs). --workers runs that many sessions at once (ADAMEM_SESSION_WORKERS; only useful with a
 batching server such as vLLM). For MEM1, greedy responses are cached in
 <folder>/cache/mem1_responses.sqlite (ADAMEM_RESPONSE_CACHE), so AdaMem tasks that replay the same
-conversation reuse its ingest steps; each reused step is marked cache_hit.
+conversation reuse its ingest steps; each reused step is marked cache_hit. Episodic v2 keeps its
+ratings and reflections in <folder>/cache/episodic_llm_cache.jsonl for the same reason.
 
 A strategy already recorded as completed in a folder's run_info.json is skipped, and one that
 was started but not completed (interrupted, or failed e.g. because Colab stopped the VM) is run
@@ -59,6 +60,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from agents.episodic_v2.llm_cache import CACHE_ENV as EPISODIC_CACHE_ENV  # noqa: E402
 from llm.agent_models import load_agent_models  # noqa: E402
 from runner.agent_runs import MEM1_INGEST_ENV, MEM1_INGEST_FRAMINGS, agent_variant  # noqa: E402
 from runner.experiment_runner import SESSION_WORKERS_ENV  # noqa: E402
@@ -153,6 +155,8 @@ def main() -> int:
             if strategy == "mem1":
                 env["ADAMEM_RESPONSE_CACHE"] = str(folder / "cache" / "mem1_responses.sqlite")
                 env[MEM1_INGEST_ENV] = mem1_ingest
+            if strategy == "episodic":
+                env[EPISODIC_CACHE_ENV] = str(folder / "cache" / "episodic_llm_cache.jsonl")
             print(f"\n[agents] ===== {label} -> {folder.relative_to(ROOT)}", flush=True)
             t0 = time.time()
             code = run_step(cmd, folder / "logs" / f"{strategy}.log", env)

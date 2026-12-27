@@ -24,9 +24,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agents.episodic.importance import importance_rule_metadata
 
-from agents.episodic.agent import EpisodicAgent
+from agents.episodic_v2.agent import build_episodic_v2_agent, prepare_episodic_config
+from agents.episodic_v2.llm_cache import open_cache
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
 from benchmarks.locomo import load_locomo, write_manifest
@@ -43,7 +43,7 @@ from runner.output_layout import assign_output_paths, write_run_info
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/phase1_locomo_dev.yaml")
+    ap.add_argument("--config", default="configs/phase5_locomo_dev.yaml")
     ap.add_argument("--mock", action="store_true", help="mock LLM + hash embedder (no downloads)")
     ap.add_argument("--num-windows", type=int, default=None, help="override benchmark.num_windows")
     ap.add_argument("--strategy", choices=("rag", "episodic", "mem1"),
@@ -70,7 +70,7 @@ def main() -> None:
     resolve_model(config, args.strategy, mock=args.mock)
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
-    importance_rule_metadata(config, ROOT)
+    prepare_episodic_config(config)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
     run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     if baseline_root and run_dir == baseline_root:
@@ -118,17 +118,15 @@ def main() -> None:
     embedder = build_embedder(config["embedding"])
     temp, answer_tokens = m.get("temperature", 0.0), m.get("max_new_tokens", 48)
 
+    episodic_cache = open_cache(config, ROOT) if "episodic" in config["strategies"] else None
+
     def agent_builder(strategy: str):
         if strategy == "rag":
             return RAGAgent(routing.for_agent(strategy), embedder, top_k=config["rag"]["top_k"],
                             max_new_tokens=answer_tokens, temperature=temp)
         if strategy == "episodic":
-            e = config["episodic"]
-            return EpisodicAgent(routing.for_agent(strategy), embedder, e["reflection_interval_turns"],
-                                 e["retrieval_weights"], e["top_k"],
-                                 answer_tokens, temp, e.get("reflection_max_new_tokens", 200),
-                                 importance_config=e.get("importance"),
-                                 benchmark=config["benchmark"]["name"])
+            return build_episodic_v2_agent(routing.for_agent(strategy), embedder, config["episodic"],
+                                           episodic_cache, answer_tokens, temp)
         if strategy == "mem1":
             c = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), c,
@@ -141,6 +139,8 @@ def main() -> None:
                              write_comparisons=args.strategy is None and not args.raw_only,
                              resume=args.resume and bool(args.strategy),
                              judge_llm=routing.for_role("judge"))
+    if episodic_cache:
+        print(f"[locomo] Episodic v2 memory building: {episodic_cache.summary()}")
 
     print("\n[locomo] per-session results (success rate / mean F1):")
     for c in comparisons:

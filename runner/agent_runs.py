@@ -29,6 +29,7 @@ import os
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from agents.episodic_v2.agent import episodic_settings
 from llm.agent_models import load_agent_models, spec_for_agent
 
 SESSIONS_FILE = "agent_run_sessions.json"
@@ -79,6 +80,11 @@ def resolve_model(config: dict[str, Any], strategy: Optional[str], *, mock: bool
                 raise SystemExit(f"{MEM1_INGEST_ENV}={framing!r}; expected one of {MEM1_INGEST_FRAMINGS}")
             mem1["ingest_framing"] = framing
         config["mem1"] = mem1
+    if strategy == "episodic":
+        # Episodic v2 settings come from configs/agent_models.yaml (agents.episodic), like MEM1's. They
+        # replace the config's `episodic` block, which in the agent configs still describes the
+        # previous version (those files are frozen: runs were made with them).
+        config["episodic"] = episodic_settings(agents["agents"]["episodic"])
     if mock:
         config["model"] = {"generation_backend": "mock", "hf_name": "mock", **common}
         return

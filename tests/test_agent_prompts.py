@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from agents import prompting  # noqa: E402
 from agents.episodic.agent import EpisodicAgent  # noqa: E402
+from agents.episodic_v2.agent import EpisodicV2Agent  # noqa: E402
 from agents.mem1.agent import MEM1Agent  # noqa: E402
 from agents.rag.agent import RAGAgent, SimpleEmbedder  # noqa: E402
 from llm.qwen_wrapper import GenerationResult, MockBackend  # noqa: E402
@@ -39,7 +40,8 @@ def _query(**metadata) -> Turn:
 
 
 @pytest.mark.parametrize("cls,prompt_file", [(RAGAgent, "agents/rag/prompts/system.md"),
-                                             (EpisodicAgent, "agents/episodic/prompts/system.md")])
+                                             (EpisodicAgent, "agents/episodic/prompts/system.md"),
+                                             (EpisodicV2Agent, "agents/episodic/prompts/system.md")])
 def test_base_agent_prompt_layout_prefill_and_stop(cls, prompt_file):
     llm = Scripted(["12</output>"])
     agent = cls(llm, SimpleEmbedder(16))
@@ -69,7 +71,7 @@ def test_unclosed_answer_is_flagged_not_repaired():
     assert "<memories>\n(no memories found)\n</memories>" in gen.prompt
 
 
-@pytest.mark.parametrize("cls", [RAGAgent, EpisodicAgent])
+@pytest.mark.parametrize("cls", [RAGAgent, EpisodicAgent, EpisodicV2Agent])
 def test_benchmark_rule_follows_the_agent_system_prompt(cls):
     rule = "If facts conflict, use the newest fact."
     agent = cls(Scripted(["x</output>"]), SimpleEmbedder(16))

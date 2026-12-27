@@ -256,7 +256,7 @@ rag.run(session_file="my_session.json")
 ```bash
 python scripts/infer_mem1.py [--show-prompt] [--switch-model]   # you type <IS>, <context> JSON, <user>
 python scripts/infer_rag.py  [--memories-file notes.txt]         # you type memories, then questions
-python scripts/infer_episodic.py                                 # same, with reflections every 5 memories
+python scripts/infer_episodic.py                                 # same, with ratings and triggered reflections
 ```
 
 - `infer_mem1.py` builds the prompt with the MEM1 agent's own renderer (SFT system prompt and
@@ -427,7 +427,7 @@ With an ephemeral key, the stopped VM also disappears from the tailnet automatic
 Copy a config and set `generation_backend: transformers` with a local `device`. Remove
 `embedding.backend: remote`, or set it to anything other than `remote`. Then install torch,
 sentence-transformers and accelerate (plus bitsandbytes for 4-bit on CUDA). The original
-`configs/phase1_*_dev.yaml` configs do this with Qwen2.5-0.5B-Instruct on CPU.
+`configs/phase5_*_dev.yaml` configs do this with Qwen2.5-0.5B-Instruct on CPU.
 
 ### 2.11 Remote fidelity notes
 
@@ -511,7 +511,7 @@ selector, the routing MLP, or heterogeneous/shared memory stores.
 
 - **Read MLP**: predicts which memory strategy to read from for a query.
 - **Write-Back MLP**: decides whether and where a new memory should be written.
-- **Importance scorer**: learns memory importance, replacing Episodic's constant.
+- **Importance scorer**: learns memory importance, replacing Episodic's LLM ratings.
 - **Adaptive selector / router, and heterogeneous sessions**: memory stores coexist, which also
   makes `WRONG_STORE` write labels observable.
 
@@ -524,8 +524,8 @@ selector, the routing MLP, or heterogeneous/shared memory stores.
 ```text
 schema/        TaskSession and Turn types and validation (canonical contract)
 benchmarks/    LoCoMo, AdaMem, MemoryAgentBench, AMA-Bench and synthetic loaders
-agents/        base interface, prompting.py (RAG/Episodic format), rag/, episodic/, mem1/
-               (each with prompts/; mem1/contract.py renders and validates the MEM1 contract)
+agents/        base interface, prompting.py (RAG/Episodic format), rag/, episodic_v2/ (current),
+               episodic/ (previous version; its answer prompt is still used), mem1/ (each with prompts/; mem1/contract.py renders and validates the MEM1 contract)
 entrypoints/   one entry point per agent (mem1.py, rag.py, episodic.py) + demo_session.json
 llm/           qwen_wrapper.py (QwenBackend, MockBackend), remote_backend.py, model_spec.py,
                agent_models.py (configs/agent_models.yaml), model_registry.py (benchmark configs)
@@ -579,15 +579,22 @@ Runner invariants:
   - top-k (5) inner-product search with FAISS, or NumPy when FAISS is absent;
   - no consolidation or eviction; BGE truncates embedding input at 512 tokens, but the full text
     is stored.
-- **Episodic + reflection** (`agents/episodic/agent.py`):
-  - episodes go into an in-memory SQLite store;
-  - every 5 stored turns the LLM writes a reflection, which is stored as an episode. It is stored
-    **only** when the model closes its `<output>` tag with text; otherwise the failure is logged
-    and nothing is stored;
-  - importance is the **heuristic** score (1–10) by default (`agents/episodic/importance.py`);
-    `episodic.importance.mode` can set `constant` (5.0 episodes / 6.0 reflections) or `none`;
-  - retrieval scores `0.34·recency + 0.33·relevance + 0.33·importance`, with each component
-    min-max normalized **over that query's candidates**.
+- **Episodic + reflection**, v2 (`agents/episodic_v2/agent.py`), based on Generative Agents:
+  - episodes go into an in-memory SQLite store, and the LLM rates each one's importance 1–10 (an
+    unreadable rating becomes 5 and is logged as `rating_ok=false`);
+  - when the ratings since the last reflection add up to 75, the LLM summarizes those episodes, and
+    the reflection is stored as a memory whose importance is their mean. It is stored **only** when
+    the model closes its `<output>` tag with text; otherwise the failure is logged and nothing is
+    stored;
+  - retrieval scores `0.5·recency + 3·relevance + 2·importance` (recency decays 0.99 per newer
+    memory), with each component min-max normalized **over that query's candidates**;
+  - ratings and reflections are cached, so sessions that replay one conversation rate it once;
+  - settings: `agents.episodic` in `configs/agent_models.yaml` for the `*_agents*` configs, the
+    `episodic` block for `configs/phase5_*`. Older configs are rejected when Episodic is selected;
+  - v2 runs carry `_episodic_version: episodic_v2` in `config.json`. Do not mix them with earlier
+    `episodic` results, which came from the previous version (`agents/episodic/agent.py`: heuristic
+    importance, a reflection every 5 turns, weights 0.34/0.33/0.33). To re-run that version, check
+    out commit `0535eb3`.
 - **MEM1** (`agents/mem1/agent.py`): one compact `<IS>` state rewritten after every ingest. Queries
   use the state and never commit a new one. Details in 4.4.
 
@@ -619,8 +626,9 @@ ordinary-token tags, and the prompt ends with an open `<output>` tag:
 - A benchmark rule (turn metadata `benchmark_rule`, set on every MAB and AMA turn) is appended
   to the system block after a blank line. MEM1 does the same after its SFT prompt.
 - Each system prompt contains one made-up worked example showing the format and the
-  `No information available` answer. Reflections use `agents/episodic/prompts/reflection_system.md`
-  with an `<episodes>` block.
+  `No information available` answer. Episodic v2 reflections use
+  `agents/episodic_v2/prompts/reflection_system.md` with a `<records>` block; its importance
+  ratings are a plain completion ending in `Rating:`.
 
 ### 4.4 LLM layer and models
 
@@ -699,10 +707,10 @@ ordinary-token tags, and the prompt ends with an open `<output>` tag:
 
 | Benchmark | Loader / runner | Configs | What a session is |
 |---|---|---|---|
-| LoCoMo | `benchmarks/locomo.py`, `scripts/run_locomo.py` (`--num-windows`, `--strategy`, `--baseline-root <run folder>`, `--output-dir`, `--raw-only`) | `phase1_locomo_agents`, `_dev`, `_15b`, `_mem1_15b_pilot`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | a window of consecutive dialogue sessions as ingest turns, then the questions whose evidence lies in the window (categories 1–4; adversarial category 5 excluded) |
-| Custom AdaMem | `benchmarks/adamem.py`, `scripts/run_adamem.py` (`--subset main\|pilot`, `--session-ids`, `--strategy`, `--output-dir`, `--raw-only`) | `phase1_adamem_agents`, `_dev`, `_main`, `_mem1_7b` | each task is its own episode: the conversation prefix up to `evaluation_turn`, then one query (main set: 646 tasks from 50 sessions; pilot: 5 sessions × 5 tasks) |
-| MemoryAgentBench | `benchmarks/memoryagentbench.py`, `scripts/run_mab.py` (`--num-contexts`, `--resume` + `--output-dir`, `--strategy`, `--raw-only`) | `phase1_mab_agents`, `_dev`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | FactConsolidation context split into upstream 4096-token chunks (tiktoken gpt-4o-mini), then up to 10 questions; single- and multi-hop subsets at 6K and 32K |
-| AMA-Bench | `benchmarks/ama_bench.py`, `scripts/run_ama.py` (`--num-episodes`, `--strategy`, `--output-dir`, `--raw-only`) | `phase1_ama_agents`, `_dev`, `_cpu_smoke`, `_mem1_7b`, `_remote_sample`, `_remote_sample_r2`, `_remote_tunedprompt` | one serialized trajectory step per ingest turn, then A–D QA pairs; TEXT2SQL and WEB; episodes under 32,768 tokens |
+| LoCoMo | `benchmarks/locomo.py`, `scripts/run_locomo.py` (`--num-windows`, `--strategy`, `--baseline-root <run folder>`, `--output-dir`, `--raw-only`) | `phase5_locomo_dev`, `phase1_locomo_agents`, `_dev`, `_15b`, `_mem1_15b_pilot`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | a window of consecutive dialogue sessions as ingest turns, then the questions whose evidence lies in the window (categories 1–4; adversarial category 5 excluded) |
+| Custom AdaMem | `benchmarks/adamem.py`, `scripts/run_adamem.py` (`--subset main\|pilot`, `--session-ids`, `--strategy`, `--output-dir`, `--raw-only`) | `phase5_adamem_dev`, `phase1_adamem_agents`, `_dev`, `_main`, `_mem1_7b` | each task is its own episode: the conversation prefix up to `evaluation_turn`, then one query (main set: 646 tasks from 50 sessions; pilot: 5 sessions × 5 tasks) |
+| MemoryAgentBench | `benchmarks/memoryagentbench.py`, `scripts/run_mab.py` (`--num-contexts`, `--resume` + `--output-dir`, `--strategy`, `--raw-only`) | `phase5_mab_dev`, `phase1_mab_agents`, `_dev`, `_mem1_7b`, `_remote_sample`, `_remote_tunedprompt` | FactConsolidation context split into upstream 4096-token chunks (tiktoken gpt-4o-mini), then up to 10 questions; single- and multi-hop subsets at 6K and 32K |
+| AMA-Bench | `benchmarks/ama_bench.py`, `scripts/run_ama.py` (`--num-episodes`, `--strategy`, `--output-dir`, `--raw-only`) | `phase5_ama_dev`, `phase1_ama_agents`, `_dev`, `_cpu_smoke`, `_mem1_7b`, `_remote_sample`, `_remote_sample_r2`, `_remote_tunedprompt` | one serialized trajectory step per ingest turn, then A–D QA pairs; TEXT2SQL and WEB; episodes under 32,768 tokens |
 
 ### 5.1 Custom AdaMem data format
 
@@ -824,8 +832,9 @@ python scripts/analyze_adamem.py outputs/adamem__<variant>__<timestamp>
   are not yet comparable across strategies.
 - **4-bit inference.** Both models run 4-bit NF4 with fp16 compute on a T4. Training was fp16.
   This must be disclosed with results.
-- **Episodic scoring.** Importance is a heuristic score, and per-query min-max normalization can
-  distort rankings. Treat Episodic comparisons as confounded until this is audited.
+- **Episodic scoring.** Episodic v2 has only been run with mock models: whether the base model's
+  importance ratings are readable and varied is untested. Per-query min-max normalization can distort
+  rankings. All saved Episodic results so far come from the previous version.
 - **Judges and metrics.** Custom AdaMem uses an LLM judge (with the older benchmark configs, the
   same backbone as the agent), which risks bias and parse failures; the `_agents` config defers
   it, so its saved success is only the deterministic match until a judge pass is added. AMA uses a lexical proxy,
@@ -854,8 +863,8 @@ In priority order:
    for agent-model runs.
 3. **Agent loop (later phase):** let agents call tools (for example a memory-search tool) and feed
    the results back until they answer.
-4. **Episodic:** audit and fix the score normalization, then re-run only Episodic against frozen
-   baselines.
+4. **Episodic:** rate about 200 messages with the real base model to check Episodic v2's ratings,
+   then re-run only Episodic against frozen baselines.
 5. **Accounting:** a shared pre-flight length check for every agent.
 6. **Annotations:** add evidence and stale-answer annotations for MAB/AMA where possible.
 7. **Splits:** session-level, leakage-safe splits for the 646 AdaMem tasks; backfill the

@@ -2,8 +2,9 @@
 """Interactive inference with the Episodic agent (plain base Qwen2.5-7B on Colab).
 
 1. You enter memories (one per line), or load them with --memories-file. Each one is stored
-   exactly as the agent stores an ingest turn (episode epi_D1_<n>). Every 5 memories the model
-   writes a reflection (refl_D1_<n>), and the script prints it.
+   exactly as the agent stores an ingest turn (episode epi_D1_<n>, importance rated by the model).
+   When the ratings since the last reflection reach 75 the model writes one (refl_D1_<n>), and the
+   script prints it.
 2. You ask questions. The agent retrieves episodes and reflections (recency + relevance +
    importance), builds the prompt with its own code (Episodic system prompt, <user>,
    <memories>, prefilled <output>), and the model's reply is printed exactly as returned.

@@ -36,7 +36,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from agents.base import MemoryAgent  # noqa: E402
-from agents.episodic.agent import EpisodicAgent  # noqa: E402
+from agents.episodic_v2.agent import VERSION as EPISODIC_VERSION  # noqa: E402
+from agents.episodic_v2.agent import build_episodic_v2_agent, episodic_settings  # noqa: E402
+from agents.episodic_v2.llm_cache import LLMCallCache  # noqa: E402
 from agents.mem1.agent import MEM1Agent  # noqa: E402
 from agents.mem1.contract import Mem1Contract  # noqa: E402
 from agents.rag.agent import RAGAgent, SimpleEmbedder, build_embedder  # noqa: E402
@@ -104,10 +106,8 @@ def build_agent(strategy: str, llm: LLMBackend, embedder, config: dict[str, Any]
         return RAGAgent(llm, embedder, top_k=a["top_k"], max_new_tokens=a["max_new_tokens"],
                         temperature=a["temperature"])
     if strategy == "episodic":
-        return EpisodicAgent(llm, embedder, a["reflection_interval_turns"], a["retrieval_weights"],
-                             a["top_k"], a["max_new_tokens"], a["temperature"],
-                             a["reflection_max_new_tokens"],
-                             importance_config=a.get("importance"), benchmark=benchmark)
+        return build_episodic_v2_agent(llm, embedder, episodic_settings(a), LLMCallCache(),
+                                       a["max_new_tokens"], a["temperature"])
     raise ValueError(f"unknown strategy {strategy!r}; expected one of {STRATEGIES}")
 
 
@@ -160,6 +160,8 @@ def run_agent(strategy: str, sessions: Optional[Sequence[TaskSession]] = None, *
     run_config = {"entrypoint": strategy, "agent_models": config, "agent": config["agents"][strategy],
                   "model": spec or {"generation_backend": "mock"}, "mock": mock,
                   "evaluation": {"judge_model": None}}
+    if strategy == "episodic":
+        run_config["_episodic_version"] = EPISODIC_VERSION
     config_hash = hashlib.sha256(json.dumps(run_config, sort_keys=True, default=str).encode()).hexdigest()[:8]
     stamp = time.strftime("%Y%m%d-%H%M%S")
     run_dir = Path(output_dir) if output_dir else (
