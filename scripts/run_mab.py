@@ -104,6 +104,8 @@ def main() -> None:
         max_questions=benchmark.get("max_questions"),
         seed=benchmark.get("window_seed", 1337),
         session_ids=benchmark.get("session_ids"),
+        prompt_variant=benchmark.get("prompt_variant"),
+        strategy=args.strategy,
     )
     if not sessions:
         raise SystemExit("No MAB sessions selected; check subsets, context_lengths, and session_ids")

@@ -23,6 +23,22 @@ _FC_RULE = (
     "FactConsolidation rule: If facts conflict, use the fact with the largest serial number; "
     "larger serial numbers are newer."
 )
+# Other answer-prompt texts, chosen by config (benchmark.prompt_variant). A variant replaces the rule
+# on QUERY turns only; ingest turns keep _FC_RULE, so what MEM1 stores does not depend on it. There is
+# one file per strategy, because the examples use that strategy's own input and answer format.
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+PROMPT_VARIANTS = ("serial_rule_v1",)
+
+
+def query_rule(prompt_variant: Optional[str] = None, strategy: Optional[str] = None) -> str:
+    """The rule text for query turns: _FC_RULE by default, else the variant's text for `strategy`."""
+    if prompt_variant is None:
+        return _FC_RULE
+    if prompt_variant not in PROMPT_VARIANTS:
+        raise ValueError(f"Unknown MAB prompt_variant {prompt_variant!r}; expected one of {PROMPT_VARIANTS}")
+    if strategy is None:
+        raise ValueError("a MAB prompt_variant is written per strategy: run one strategy at a time (--strategy)")
+    return (PROMPTS_DIR / f"mab_{prompt_variant}" / f"{strategy}.md").read_text(encoding="utf-8").strip()
 
 
 def _read_rows(path: Path) -> list[dict[str, Any]]:
@@ -133,7 +149,8 @@ def _normalize_context_length(value: int | str) -> int:
 def _build_session(row: dict[str, Any], row_index: int, source: str,
                    subset: str, context_len: int, chunk_tokens: int,
                    max_questions: Optional[int], encoding: Any,
-                   sentence_splitter: Optional[Callable[[str], list[str]]]) -> TaskSession:
+                   sentence_splitter: Optional[Callable[[str], list[str]]],
+                   prompt_variant: Optional[str] = None, strategy: Optional[str] = None) -> TaskSession:
     context = row.get("context")
     questions = row.get("questions")
     answers = row.get("answers")
@@ -161,6 +178,8 @@ def _build_session(row: dict[str, Any], row_index: int, source: str,
                                             "source_row_index": row_index, "benchmark_rule": _FC_RULE})
              for i, chunk in enumerate(chunks)]
 
+    answer_rule = query_rule(prompt_variant, strategy)
+    variant_info = {"prompt_variant": prompt_variant} if prompt_variant else {}
     for qi, (question, aliases) in enumerate(zip(questions, answers)):
         if not isinstance(aliases, list):
             aliases = [aliases]
@@ -182,7 +201,7 @@ def _build_session(row: dict[str, Any], row_index: int, source: str,
                       "qa_index": qi, "answers": aliases, "qa_pair_id": qa_id,
                       "source": source, "source_row_index": row_index,
                       "context_group_id": conv_id,
-                      "benchmark_rule": _FC_RULE}))
+                      "benchmark_rule": answer_rule, **variant_info}))
 
     session = TaskSession(
         session_id=session_id, benchmark="memoryagentbench", task_type="factual_recall",
@@ -191,7 +210,7 @@ def _build_session(row: dict[str, Any], row_index: int, source: str,
                   "subset": subset_name, "context_len": context_len,
                   "context_sha256": context_hash, "num_ingest": len(chunks),
                   "num_queries": len(questions), "chunk_tokens": chunk_tokens,
-                  "chunk_tokenizer": "tiktoken:gpt-4o-mini"})
+                  "chunk_tokenizer": "tiktoken:gpt-4o-mini", **variant_info})
     session.validate()
     return session
 
@@ -200,12 +219,14 @@ def load_mab(path: Path, subsets: Sequence[str] = ("fc_sh", "fc_mh"),
              context_lengths: Sequence[int | str] = (6000, 32000),
              chunk_tokens: int = 4096, num_contexts: Optional[int] = None,
              max_questions: Optional[int] = None, seed: int = 1337,
-             session_ids: Optional[Sequence[str]] = None) -> list[TaskSession]:
+             session_ids: Optional[Sequence[str]] = None,
+             prompt_variant: Optional[str] = None, strategy: Optional[str] = None) -> list[TaskSession]:
     """Load selected FactConsolidation rows as AdaMem TaskSessions.
 
     `num_contexts` samples unique context bodies, so identical SH/MH rows are
     selected together when both subsets are requested. Explicit `session_ids`
-    select individual rows and take precedence over `num_contexts`.
+    select individual rows and take precedence over `num_contexts`. `prompt_variant` selects another
+    answer rule for the query turns (see `query_rule`); it needs the `strategy` being run.
     """
     if chunk_tokens <= 0:
         raise ValueError("chunk_tokens must be positive")
@@ -234,7 +255,8 @@ def load_mab(path: Path, subsets: Sequence[str] = ("fc_sh", "fc_mh"),
         if encoding is None:
             encoding = _encoding()
         selected.append(_build_session(row, row_index, source, subset, context_len,
-                                       chunk_tokens, max_questions, encoding, None))
+                                       chunk_tokens, max_questions, encoding, None,
+                                       prompt_variant, strategy))
 
     if session_ids is not None:
         wanted_ids = set(session_ids)

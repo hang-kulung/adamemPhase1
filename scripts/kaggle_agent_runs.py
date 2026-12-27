@@ -22,7 +22,18 @@ outputs_runNN.tar.gz. This script:
     python scripts/kaggle_agent_runs.py ship --new --plan mem1-pilot
                                                                   # MEM1 pilot, both ingest framings
     python scripts/kaggle_agent_runs.py ship --new --plan mem1-full --mem1-ingest tool_result
-    python scripts/kaggle_agent_runs.py status
+    python scripts/kaggle_agent_runs.py ship --new --plan mab512-pilot
+    python scripts/kaggle_agent_runs.py ship --new --plan mab512-pilot-mem1 --stamp <stamp of the line above>
+                                                                  # MAB 512-token pilot, both prompt arms
+    python scripts/kaggle_agent_runs.py ship --new --plan mab512-full
+    python scripts/kaggle_agent_runs.py ship --new --plan mab512-full-mem1 --track mem1
+                                                                  # MAB 512-token arm A1, all contexts, as two
+                                                                  # notebooks at the same time
+    python scripts/kaggle_agent_runs.py status [--track mem1]
+
+`--track NAME` is a second, independent notebook: its own kernel, progress dataset and state file
+(<name>-NAME, state_NAME.json); the code bundle is shared. Pass it to every command for that notebook.
+Two tracks use different stamps, so fetching one never touches the folders of the other.
 
 The resume state sent back to Kaggle is small: for a finished strategy run only status.json,
 config.json and metrics.json (enough for the runner to reuse it); unfinished runs go in full so
@@ -50,6 +61,19 @@ NOTEBOOK_SRC = ROOT / "remote" / "kaggle_agent_runs_notebook.py"
 KAGGLE = os.environ.get("KAGGLE_CLI") or shutil.which("kaggle") or str(Path.home() / "ClaudePython/bin/kaggle")
 BUNDLE_SLUG, PROGRESS_SLUG, KERNEL_SLUG = "adamem-phase1-bundle", "adamem-phase1-progress", "adamem-phase1-agent-runs"
 KERNEL_TITLE = "AdaMem Phase1 Agent Runs"
+BUNDLE_STATE_PATH = STATE_PATH        # hash of the uploaded bundle, shared by all tracks
+
+
+def use_track(name: str | None) -> None:
+    global STATE_PATH, PROGRESS_SLUG, KERNEL_SLUG, KERNEL_TITLE
+    if name:
+        if not re.fullmatch(r"[a-z0-9]+", name):
+            raise SystemExit("--track: lower-case letters and digits only")
+        STATE_PATH = STATE_DIR / f"state_{name}.json"
+        PROGRESS_SLUG, KERNEL_SLUG = f"{PROGRESS_SLUG}-{name}", f"{KERNEL_SLUG}-{name}"
+        KERNEL_TITLE = f"{KERNEL_TITLE} {name}"
+
+
 CODE_DIRS = ["agents", "benchmarks", "comparison", "configs", "db", "entrypoints", "evaluator", "labeling", "llm",
              "logging_", "remote", "runner", "schema", "scripts", "tools", "weights/best_adapter",
              "weights/best_adapter_run04"]
@@ -73,6 +97,22 @@ MEM1_PILOT_PLAN = {**_MEM1, "parallel_steps": True, "stop_after_hours": 4.0,
                    "steps": [{"full": False, "benchmarks": ["locomo", "mab", "ama", "adamem"], "mem1_ingest": f}
                              for f in ("tool_result", "user_observation")]}
 
+# MAB with 512-token chunks (docs/MAB_CHUNK512_EVAL_PLAN.md), pilot session only: arm A1 (default
+# prompt) then arm A2 (serial_rule_v1). RAG/Episodic and MEM1 need different servers, so they are two
+# notebook sessions; `--stamp` puts MEM1 into the folders of the first one.
+_MAB512_STEPS = [{"variant": v, "benchmarks": ["mab"]}
+                 for v in ("agents_chunk512_pilot", "agents_chunk512_serial_pilot")]
+MAB512_PILOT_PLAN = {**FULL_PLAN, "steps": _MAB512_STEPS, "stop_after_hours": 4.0}
+MAB512_PILOT_MEM1_PLAN = {**_MEM1, "stop_after_hours": 3.0,
+                          "steps": [{**step, "mem1_ingest": "tool_result"} for step in _MAB512_STEPS]}
+
+# Arm A1 on all four contexts, as two notebooks at the same time. MEM1 took 2 h for the 12-chunk pilot
+# session (~75 s per ingest at the cap, ~66 s per question); a 65-chunk session needs 3-4 h or more.
+_MAB512_FULL = {"variant": "agents_chunk512", "benchmarks": ["mab"]}
+MAB512_FULL_PLAN = {**FULL_PLAN, "steps": [_MAB512_FULL], "stop_after_hours": 6.0}
+MAB512_FULL_MEM1_PLAN = {**_MEM1, "stop_after_hours": 11.0, "vllm_timeout_s": 900,
+                         "steps": [{**_MAB512_FULL, "mem1_ingest": "tool_result"}]}
+
 
 def mem1_full_plan(framing: str) -> dict:
     """Whole benchmarks, one framing (chosen from the pilot)."""
@@ -84,6 +124,8 @@ def plan_for(args) -> dict:
     if args.plan == "mem1-full" and not args.mem1_ingest:
         raise SystemExit("--plan mem1-full needs --mem1-ingest tool_result|user_observation")
     return {"full": FULL_PLAN, "smoke": SMOKE_PLAN, "mem1-pilot": MEM1_PILOT_PLAN,
+            "mab512-pilot": MAB512_PILOT_PLAN, "mab512-pilot-mem1": MAB512_PILOT_MEM1_PLAN,
+            "mab512-full": MAB512_FULL_PLAN, "mab512-full-mem1": MAB512_FULL_MEM1_PLAN,
             "mem1-full": mem1_full_plan(args.mem1_ingest) if args.plan == "mem1-full" else None}[
         "smoke" if args.smoke else args.plan]
 
@@ -212,12 +254,15 @@ def ship_bundle(state: dict, user: str) -> None:
     folder = STATE_DIR / "bundle"
     shutil.rmtree(folder, ignore_errors=True)
     digest = build_bundle(folder)
-    if state.get("bundle_sha256") == digest:
+    uploaded = json.loads(BUNDLE_STATE_PATH.read_text()) if BUNDLE_STATE_PATH.exists() else {}
+    if uploaded.get("bundle_sha256") == digest:
         say("bundle unchanged; not re-uploading")
         return
     publish_dataset(folder, f"{user}/{BUNDLE_SLUG}", "adamem-phase1-bundle", "code/data/adapter update")
     state["bundle_sha256"] = digest
     write_state(state)
+    if BUNDLE_STATE_PATH != STATE_PATH:
+        BUNDLE_STATE_PATH.write_text(json.dumps({**uploaded, "bundle_sha256": digest}, indent=2))
 
 
 # --- progress (plan + resume state) ----------------------------------------------
@@ -264,7 +309,7 @@ def ship_progress(state: dict, user: str) -> None:
     (folder / "PROGRESS_MARKER").unlink()
     say(f"resume state: {reused} finished runs (stubs), {partial} unfinished runs (full), "
         f"{(folder / 'progress.tar.gz').stat().st_size / 1e6:.1f} MB; run {plan['run_index']}")
-    publish_dataset(folder, f"{user}/{PROGRESS_SLUG}", "adamem-phase1-progress", f"resume state run {plan['run_index']}")
+    publish_dataset(folder, f"{user}/{PROGRESS_SLUG}", PROGRESS_SLUG, f"resume state run {plan['run_index']}")
 
 
 # --- notebook + push -----------------------------------------------------------
@@ -355,8 +400,10 @@ def fetch(state: dict, user: str) -> dict | None:
 def cmd_ship(args, state: dict, user: str) -> None:
     if not state.get("stamp") or args.new:
         plan = plan_for(args)
-        state = {"stamp": time.strftime("%Y%m%d-%H%M%S"), "plan": plan, "plan_name": args.plan,
+        state = {"stamp": args.stamp or time.strftime("%Y%m%d-%H%M%S"), "plan": plan, "plan_name": args.plan,
                  "bundle_sha256": state.get("bundle_sha256"), "pushed_at": None,
+                 # Same stamp again: keep counting, so fetch does not overwrite the earlier session's download.
+                 "run_index": state.get("run_index", 0) if args.stamp and args.stamp == state.get("stamp") else 0,
                  "fetched": False}
         STATE_PATH.write_text(json.dumps({**read_state(), **state}, indent=2))   # replace, not merge, the plan
         say(f"new stamp {state['stamp']} ({'smoke' if args.smoke else args.plan} plan)")
@@ -429,14 +476,21 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=("ship", "status", "fetch", "resume", "loop"))
     ap.add_argument("--smoke", action="store_true", help="with a new stamp: LoCoMo conv-26 only (short check)")
-    ap.add_argument("--plan", choices=("full", "smoke", "mem1-pilot", "mem1-full"), default="full",
+    ap.add_argument("--plan", choices=("full", "smoke", "mem1-pilot", "mem1-full", "mab512-pilot",
+                                           "mab512-pilot-mem1", "mab512-full", "mab512-full-mem1"),
+                    default="full",
                     help="with a new stamp: what to run (default: RAG + Episodic whole benchmarks)")
     ap.add_argument("--mem1-ingest", choices=("tool_result", "user_observation"),
                     help="ingest framing for --plan mem1-full")
     ap.add_argument("--new", action="store_true", help="start a new stamp even if one is in progress")
+    ap.add_argument("--stamp", help="with --new: use this stamp, to add strategies to its folders (fetch them first)")
+    ap.add_argument("--track", help="a second, independent notebook with its own state (e.g. mem1)")
     ap.add_argument("--poll", type=int, default=300, help="seconds between kernel status checks (loop)")
     ap.add_argument("--min-quota", type=float, default=1.5, help="stop when less GPU quota (hours) is left")
     args = ap.parse_args()
+    if args.stamp and not args.new:
+        ap.error("--stamp needs --new")
+    use_track(args.track)
     user = username()
     state = read_state()
     if args.command == "status":

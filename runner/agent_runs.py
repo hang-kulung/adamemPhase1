@@ -41,10 +41,11 @@ MEM1_INGEST_ENV = "ADAMEM_MEM1_INGEST_FRAMING"
 MEM1_INGEST_FRAMINGS = ("tool_result", "user_observation")
 
 
-def agent_variant(full: bool, mem1_ingest: Optional[str] = None) -> str:
-    """Run-folder variant: agents / agents_full, plus `_obs` for MEM1's user_observation framing
-    (so the two ingest framings never share a folder)."""
-    base = "agents_full" if full else "agents"
+def agent_variant(full: bool, mem1_ingest: Optional[str] = None, variant: Optional[str] = None) -> str:
+    """Run-folder variant: agents / agents_full, or the named config variant (e.g.
+    agents_chunk512), plus `_obs` for MEM1's user_observation framing (so the two ingest
+    framings never share a folder)."""
+    base = variant or ("agents_full" if full else "agents")
     return base + ("_obs" if mem1_ingest == "user_observation" else "")
 
 

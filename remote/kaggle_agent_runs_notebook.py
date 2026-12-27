@@ -212,12 +212,14 @@ def run_step(gpu: int, strategy: str, step: dict) -> str:
     port = 8765 + gpu
     cmd = [sys.executable, "scripts/run_agent_benchmarks.py", "--stamp", plan["stamp"], "--strategies", strategy,
            "--benchmarks", *step["benchmarks"]] + (["--full"] if step.get("full") else []) \
+        + (["--variant", step["variant"]] if step.get("variant") else []) \
         + (["--mem1-ingest", step["mem1_ingest"]] if step.get("mem1_ingest") else [])
     env = {**os.environ, "ADAMEM_REMOTE_URL": f"http://127.0.0.1:{port}", "ADAMEM_REMOTE_TOKEN": TOKEN,
            "ADAMEM_REMOTE_PROXY": "", "PYTHONUNBUFFERED": "1", "CUDA_VISIBLE_DEVICES": ""}
     if SERVING == "vllm":
         cmd += ["--workers", str(plan.get("workers", 32))]
-        env.update({"ADAMEM_VLLM_URL": f"http://127.0.0.1:{VLLM_PORT}", "ADAMEM_VLLM_MODEL": VLLM_NAME})
+        env.update({"ADAMEM_VLLM_URL": f"http://127.0.0.1:{VLLM_PORT}", "ADAMEM_VLLM_MODEL": VLLM_NAME,
+                    "ADAMEM_VLLM_TIMEOUT_S": str(plan.get("vllm_timeout_s", 3600))})
     log_name = f"driver_{strategy}" + (f"_{step['mem1_ingest']}" if step.get("mem1_ingest") else "")
     for attempt in range(4):
         log(f"GPU {gpu} {strategy}: {' '.join(cmd[2:])} (attempt {attempt + 1})")
@@ -281,7 +283,8 @@ from runner.output_layout import run_folder_name  # noqa: E402
 SHORT = {"adamem": "adamem", "ama": "ama_bench", "mab": "memoryagentbench", "locomo": "locomo"}
 expected = []
 for step in plan["steps"]:
-    variant = agent_variant(bool(step.get("full")), step.get("mem1_ingest") if "mem1" in plan["strategies"] else None)
+    variant = agent_variant(bool(step.get("full")), step.get("mem1_ingest") if "mem1" in plan["strategies"] else None,
+                            step.get("variant"))
     for b in step["benchmarks"]:
         folder = run_folder_name(SHORT[b], variant, False, plan["stamp"])
         expected += [(folder, s) for s in plan["strategies"]]

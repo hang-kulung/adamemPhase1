@@ -29,6 +29,10 @@ step's console output is saved to <folder>/logs/<strategy>.log.
                                                                    # MEM1 on vLLM (ADAMEM_VLLM_URL): the other ingest
                                                                    # framing (folders ...__agents_obs__<stamp>/), 48
                                                                    # sessions at once
+    python scripts/run_agent_benchmarks.py --variant agents_chunk512 --benchmarks mab
+                                                                   # a named config variant:
+                                                                   # configs/phase1_mab_agents_chunk512.yaml ->
+                                                                   # outputs/mab__agents_chunk512__<stamp>/
 
 MEM1 options: --mem1-ingest picks the ingest framing (configs/mem1_contract.yaml ingest.framings);
 it is written into the run config, and user_observation gets its own folders (variant suffix
@@ -102,18 +106,26 @@ def main() -> int:
     ap.add_argument("--mock", action="store_true", help="mock model + hash embeddings; no Colab")
     ap.add_argument("--full", action="store_true",
                     help="whole benchmarks: configs/phase1_<benchmark>_agents_full.yaml, variant agents_full")
+    ap.add_argument("--variant", help="named config variant: configs/phase1_<benchmark>_<variant>.yaml, "
+                                      "folders <benchmark>__<variant>__<stamp> (not with --full)")
     ap.add_argument("--mem1-ingest", choices=MEM1_INGEST_FRAMINGS,
                     help="MEM1 ingest framing (default: configs/agent_models.yaml agents.mem1.ingest_framing); "
                          "user_observation writes to ..._obs folders")
     ap.add_argument("--workers", type=int, default=1,
                     help="sessions run at once (needs a batching server, i.e. vLLM for MEM1)")
     args = ap.parse_args()
+    if args.variant:
+        if args.full:
+            ap.error("--variant and --full select different configs; use one of them")
+        missing = [b for b in args.benchmarks if not (ROOT / f"configs/phase1_{b}_{args.variant}.yaml").is_file()]
+        if missing:
+            ap.error(f"no configs/phase1_<benchmark>_{args.variant}.yaml for: {', '.join(missing)}")
 
     stamp = args.stamp or time.strftime("%Y%m%d-%H%M%S")
     # Always pass the framing explicitly, so an inherited environment variable cannot put a run
     # into a folder named after the other framing.
     mem1_ingest = args.mem1_ingest or load_agent_models()["agents"]["mem1"].get("ingest_framing", "tool_result")
-    variant = agent_variant(args.full, mem1_ingest if "mem1" in args.strategies else None)
+    variant = agent_variant(args.full, mem1_ingest if "mem1" in args.strategies else None, args.variant)
     folders = {b: ROOT / "outputs" / run_folder_name(BENCHMARKS[b][2], variant, args.mock, stamp)
                for b in args.benchmarks}
     print(f"[agents] stamp {stamp}; order: " + " -> ".join(args.strategies), flush=True)
@@ -123,6 +135,8 @@ def main() -> int:
             runner, config, _ = BENCHMARKS[bench]
             if args.full:
                 config = config.replace("_agents.yaml", "_agents_full.yaml")
+            elif args.variant:
+                config = config.replace("_agents.yaml", f"_{args.variant}.yaml")
             folder = folders[bench]
             label = f"{strategy}/{bench}"
             status = run_status(folder, strategy)
