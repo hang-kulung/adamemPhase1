@@ -2,7 +2,7 @@
 """Run the MemoryAgentBench FactConsolidation comparison (RAG / Episodic / MEM1).
 
     python scripts/run_mab.py --mock
-    python scripts/run_mab.py --config configs/phase1_mab_dev.yaml --num-contexts 1
+    python scripts/run_mab.py --config configs/phase5_mab_dev.yaml --num-contexts 1
     python scripts/run_mab.py --config <same config> --resume --output-dir outputs/<existing run folder>
 
 Each run writes everything to its own folder outputs/mab__<variant>[__mock]__<timestamp>/
@@ -21,8 +21,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agents.episodic.agent import EpisodicAgent
-from agents.episodic.importance import importance_rule_metadata
+from agents.episodic_v2.agent import build_episodic_v2_agent, prepare_episodic_config
+from agents.episodic_v2.llm_cache import open_cache
 from runner.output_layout import assign_output_paths, write_run_info
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
@@ -62,7 +62,7 @@ def _validate_resume_manifest(manifest_path: Path, sessions, benchmark: dict) ->
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/phase1_mab_dev.yaml")
+    ap.add_argument("--config", default="configs/phase5_mab_dev.yaml")
     ap.add_argument("--mock", action="store_true", help="mock LLM + hash embedder; no model downloads")
     ap.add_argument("--resume", action="store_true",
                     help="reuse completed strategy runs; restart an interrupted strategy from its first turn")
@@ -83,7 +83,7 @@ def main() -> None:
 
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
-    importance_rule_metadata(config, ROOT)
+    prepare_episodic_config(config)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
     run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     benchmark = config["benchmark"]
@@ -159,16 +159,15 @@ def main() -> None:
     temperature = model_cfg.get("temperature", 0.0)
     answer_tokens = model_cfg.get("max_new_tokens", 48)
 
+    episodic_cache = open_cache(config, ROOT) if "episodic" in config["strategies"] else None
+
     def agent_builder(strategy: str):
         if strategy == "rag":
             return RAGAgent(routing.for_agent(strategy), embedder, top_k=config["rag"]["top_k"],
                             max_new_tokens=answer_tokens, temperature=temperature)
         if strategy == "episodic":
-            params = config["episodic"]
-            return EpisodicAgent(routing.for_agent(strategy), embedder, params["reflection_interval_turns"],
-                                 params["retrieval_weights"], params["top_k"], answer_tokens,
-                                 temperature, params.get("reflection_max_new_tokens", 200),
-                                 params.get("importance"), config["benchmark"]["name"])
+            return build_episodic_v2_agent(routing.for_agent(strategy), embedder, config["episodic"],
+                                           episodic_cache, answer_tokens, temperature)
         if strategy == "mem1":
             params = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), params,
@@ -181,6 +180,8 @@ def main() -> None:
         experiments_root, config, config_hash, config["tool_mode"]["strict"],
         resume=args.resume, progress=True,
         judge_llm=routing.for_role("judge") if routing is not None else None)
+    if episodic_cache:
+        print(f"[mab] Episodic v2 memory building: {episodic_cache.summary()}")
 
     failures = []
     print("\n[memoryagentbench] per-session results (success rate / mean accuracy):")

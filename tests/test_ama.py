@@ -10,7 +10,7 @@ import benchmarks.ama_bench as ama
 from evaluator.ama_metrics import extract_numbers, score_ama
 from evaluator.ama_judge import build_ama_judge_prompt, parse_ama_judgment
 from evaluator.evaluator import evaluate_turn
-from agents.episodic.agent import EpisodicAgent
+from agents.episodic_v2.agent import EpisodicV2Agent
 from agents.mem1.agent import MEM1Agent
 from agents.rag.agent import RAGAgent, SimpleEmbedder
 from llm.qwen_wrapper import MockBackend
@@ -196,7 +196,7 @@ def test_ama_query_instruction_reaches_each_agent():
     query = next(turn for turn in session.turns if turn.role == "query")
     instruction = query.metadata["query_instruction"]
     llm, embedder = MockBackend(), SimpleEmbedder(8)
-    agents = (RAGAgent(llm, embedder), EpisodicAgent(llm, embedder), MEM1Agent(llm))
+    agents = (RAGAgent(llm, embedder), EpisodicV2Agent(llm, embedder), MEM1Agent(llm))
     for agent in agents:
         prompt = agent.generate(query, "Relevant tool output").prompt
         assert instruction in prompt

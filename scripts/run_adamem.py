@@ -17,7 +17,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from agents.episodic.agent import EpisodicAgent
+from agents.episodic_v2.agent import build_episodic_v2_agent, prepare_episodic_config
+from agents.episodic_v2.llm_cache import open_cache
 from runner.output_layout import assign_output_paths, write_run_info
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
@@ -30,12 +31,11 @@ from llm.model_registry import (attach_model_registry_metadata, build_model_rout
                                 load_model_registry)
 from runner.experiment_runner import run_phase1
 from scripts.analyze_adamem import write_analysis
-from agents.episodic.importance import importance_rule_metadata
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/phase1_adamem_dev.yaml")
+    parser.add_argument("--config", default="configs/phase5_adamem_dev.yaml")
     parser.add_argument("--mock", action="store_true", help="use mock LLM and hash embeddings")
     parser.add_argument("--subset", choices=("main", "pilot"), help="override configured subset")
     parser.add_argument("--session-ids", nargs="+", help="source session IDs, e.g. S001 S002")
@@ -54,7 +54,7 @@ def main() -> None:
     benchmark["session_ids"] = sorted({s.metadata["source_session_id"] for s in sessions})
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
-    importance_rule_metadata(config, ROOT)
+    prepare_episodic_config(config)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:8]
     run_dir = assign_output_paths(config, args.config, mock=args.mock, output_dir=args.output_dir)
     experiments_root = Path(config["paths"]["experiments_root"])
@@ -85,16 +85,15 @@ def main() -> None:
     model = config["model"]
     temperature, answer_tokens = model.get("temperature", 0.0), model.get("max_new_tokens", 64)
 
+    episodic_cache = open_cache(config, ROOT) if "episodic" in config["strategies"] else None
+
     def agent_builder(strategy: str):
         if strategy == "rag":
             return RAGAgent(routing.for_agent(strategy), embedder,
                             config["rag"]["top_k"], answer_tokens, temperature)
         if strategy == "episodic":
-            e = config["episodic"]
-            return EpisodicAgent(routing.for_agent(strategy), embedder,
-                                 e["reflection_interval_turns"], e["retrieval_weights"],
-                                 e["top_k"], answer_tokens, temperature, e.get("reflection_max_new_tokens", 120),
-                                 e.get("importance"), config["benchmark"]["name"])
+            return build_episodic_v2_agent(routing.for_agent(strategy), embedder, config["episodic"],
+                                           episodic_cache, answer_tokens, temperature)
         if strategy == "mem1":
             m = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), m,
@@ -106,6 +105,8 @@ def main() -> None:
         sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
         experiments_root, config, config_hash, config["tool_mode"]["strict"],
         judge_llm=routing.for_role("judge"))
+    if episodic_cache:
+        print(f"[adamem] Episodic v2 memory building: {episodic_cache.summary()}")
     winners = {name: sum(c["winner"] == name for c in comparisons) for name in config["strategies"]}
     print(f"[adamem] subset={subset} source_sessions={len({s.metadata['source_session_id'] for s in sessions})} "
           f"tasks={len(sessions)} config_hash={config_hash} backend={model['generation_backend']}")

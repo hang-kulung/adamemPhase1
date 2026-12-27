@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agents.episodic.agent import EpisodicAgent
+from agents.episodic_v2.agent import EpisodicV2Agent
 from agents.mem1.agent import MEM1Agent
 from agents.prompts import query_prompt
 from agents.rag.agent import RAGAgent, SimpleEmbedder
@@ -33,7 +33,7 @@ def test_default_shared_prompt_is_byte_identical_to_locomo_golden():
 
     llm, embedder = MockBackend(), SimpleEmbedder(16)
     agents = ((RAGAgent(llm, embedder), LOCOMO_QUERY_GOLDEN),
-              (EpisodicAgent(llm, embedder), LOCOMO_QUERY_GOLDEN.replace("Memories:", "Episodic memory:")))
+              (EpisodicV2Agent(llm, embedder), LOCOMO_QUERY_GOLDEN.replace("Memories:", "Episodic memory:")))
     for agent, golden in agents:
         assert agent.generate(_query(), " Fact: 12 ").prompt == golden
 
@@ -46,7 +46,7 @@ def test_benchmark_instruction_is_optional_and_inserted_before_memory():
 
 def test_instruction_reaches_rag_episodic_and_mem1_queries():
     llm, embedder = MockBackend(), SimpleEmbedder(16)
-    agents = (RAGAgent(llm, embedder), EpisodicAgent(llm, embedder), MEM1Agent(llm))
+    agents = (RAGAgent(llm, embedder), EpisodicV2Agent(llm, embedder), MEM1Agent(llm))
     for agent in agents:
         prompt = agent.generate(_query(query_instruction=FC_RULE), "Fact: 12").prompt
         assert prompt.count(FC_RULE) == 1

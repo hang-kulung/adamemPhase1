@@ -17,7 +17,11 @@ def _artifact_text(artifact: dict, data_dir: Path) -> str:
     ref = str(artifact["content_ref"])
     candidate = (data_dir / ref).resolve()
     root = data_dir.resolve()
-    if candidate.is_file():
+    try:
+        is_file = candidate.is_file()
+    except OSError:   # inline text longer than the OS file-name limit is content, not a path
+        is_file = False
+    if is_file:
         if root != candidate and root not in candidate.parents:
             raise ValueError(f"Artifact path escapes benchmark data directory: {ref}")
         return candidate.read_text(encoding="utf-8")

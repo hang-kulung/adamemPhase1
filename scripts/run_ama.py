@@ -2,7 +2,7 @@
 """Run AMA-Bench pilot sessions with RAG, Episodic, and MEM1.
 
     python scripts/run_ama.py --mock
-    python scripts/run_ama.py --config configs/phase1_ama_dev.yaml --num-episodes 1
+    python scripts/run_ama.py --config configs/phase5_ama_dev.yaml --num-episodes 1
 
 Each run writes everything to its own folder outputs/ama__<variant>[__mock]__<timestamp>/
 (see runner/output_layout.py).
@@ -20,8 +20,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agents.episodic.agent import EpisodicAgent
-from agents.episodic.importance import importance_rule_metadata
+from agents.episodic_v2.agent import build_episodic_v2_agent, prepare_episodic_config
+from agents.episodic_v2.llm_cache import open_cache
 from runner.output_layout import assign_output_paths, write_run_info
 from agents.mem1.agent import build_mem1_agent
 from agents.rag.agent import RAGAgent, build_embedder
@@ -48,7 +48,7 @@ def _refuse_overwrite(paths: list[Path]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/phase1_ama_dev.yaml")
+    parser.add_argument("--config", default="configs/phase5_ama_dev.yaml")
     parser.add_argument("--mock", action="store_true",
                         help="mock LLM + hash embedder (tokenizer only; no model weights)")
     parser.add_argument("--num-episodes", type=int, default=None,
@@ -68,7 +68,7 @@ def main() -> None:
 
     model_registry = load_model_registry(config, ROOT)
     attach_model_registry_metadata(config, model_registry)
-    importance_rule_metadata(config, ROOT)
+    prepare_episodic_config(config)
 
     benchmark = config["benchmark"]
     sessions = load_ama(
@@ -109,16 +109,15 @@ def main() -> None:
     temperature = model_cfg.get("temperature", 0.0)
     answer_tokens = model_cfg.get("max_new_tokens", 48)
 
+    episodic_cache = open_cache(config, ROOT) if "episodic" in config["strategies"] else None
+
     def agent_builder(strategy: str):
         if strategy == "rag":
             return RAGAgent(routing.for_agent(strategy), embedder, top_k=config["rag"]["top_k"],
                             max_new_tokens=answer_tokens, temperature=temperature)
         if strategy == "episodic":
-            params = config["episodic"]
-            return EpisodicAgent(routing.for_agent(strategy), embedder, params["reflection_interval_turns"],
-                                 params["retrieval_weights"], params["top_k"], answer_tokens,
-                                 temperature, params.get("reflection_max_new_tokens", 200),
-                                 params.get("importance"), config["benchmark"]["name"])
+            return build_episodic_v2_agent(routing.for_agent(strategy), embedder, config["episodic"],
+                                           episodic_cache, answer_tokens, temperature)
         if strategy == "mem1":
             params = config["mem1"]
             return build_mem1_agent(routing.for_agent(strategy), params,
@@ -130,6 +129,8 @@ def main() -> None:
         sessions, config["pilot"]["seeds"], config["strategies"], agent_builder, llm,
         experiments_root, config, config_hash, config["tool_mode"]["strict"],
         judge_llm=routing.for_role("judge"))
+    if episodic_cache:
+        print(f"[ama] Episodic v2 memory building: {episodic_cache.summary()}")
 
     failures = []
     print("\n[ama_bench] per-session results (proxy success / token F1):")

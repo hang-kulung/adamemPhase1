@@ -1,0 +1,56 @@
+experiment:
+  name: adamem_phase5_adamem_episodic_v2_7b
+  version: episodic_v2
+model:
+  hf_name: Qwen/Qwen2.5-7B
+  backbone: Qwen/Qwen2.5-7B
+  generation_backend: transformers
+  device: cuda
+  dtype: float16
+  quantization: none
+  temperature: 0.0
+  max_new_tokens: 64
+strategies:
+- rag
+- episodic
+- mem1
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+rag:
+  top_k: 5
+episodic:
+  reflection_importance_threshold: 75  # summarize once ratings since the last summary reach this (paper: 150)
+  reflection_max_new_tokens: 200
+  retrieval_weights: {recency: 0.5, relevance: 3.0, importance: 2.0}   # authors' released code
+  recency_decay: 0.99                  # authors' released code (paper: 0.995)
+  top_k: 5
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 320
+  checkpoint: base
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: adamem
+  data_dir: benchmarks/adamem/data
+  subset: main
+  session_ids: null
+evaluation:
+  primary_metric: task_success_rate
+  judge_model: same_as_agent
+  deterministic_normalization: case_whitespace_punctuation_articles
+  mem1_state_token_recall: 0.7
+pilot:
+  seeds:
+  - 1337
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs   # each run gets outputs/<benchmark>__<variant>[__mock]__<timestamp>/
+versions:
+  prompt_version: adamem_query_v1
+  evaluation_version: adamem_hybrid_v1
+  labeling_version: label_v2
+models_file: configs/mem1_models.yaml

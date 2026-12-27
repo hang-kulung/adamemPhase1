@@ -11,6 +11,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agents.episodic.agent import EpisodicAgent
+from agents.episodic_v2.agent import EpisodicV2Agent
 from agents.mem1.agent import MEM1Agent
 from agents.rag.agent import RAGAgent, SimpleEmbedder
 from comparison.compare import compare_strategies
@@ -22,7 +23,7 @@ LLM, EMB = MockBackend(), SimpleEmbedder(32)
 
 
 def builder(strategy):
-    return {"rag": lambda: RAGAgent(LLM, EMB), "episodic": lambda: EpisodicAgent(LLM, EMB, 2),
+    return {"rag": lambda: RAGAgent(LLM, EMB), "episodic": lambda: EpisodicV2Agent(LLM, EMB, 2),
             "mem1": lambda: MEM1Agent(LLM)}[strategy]()
 
 
@@ -93,6 +94,23 @@ def test_comparison_ties_and_failures():
     assert c["winner"] == "mem1" and c["failed_runs"] == ["episodic"]
 
 
+def test_episodic_v2_components_are_minmax_normalized():
+    class _ControlledEmbedder:
+        vectors = {"first": [1.0, 0.0], "second": [0.0, 1.0], "third": [0.5, 0.5], "query": [1.0, 0.0]}
+
+        def encode(self, text):
+            return np.asarray(self.vectors[text], dtype=np.float32)
+
+    agent = EpisodicV2Agent(LLM, _ControlledEmbedder(), top_k=3)
+    for i, text in enumerate(("first", "second", "third"), 1):
+        agent.observe(Turn(f"D1_{i}", None, text, role="ingest"))
+    items = agent.retrieve(Turn("q1", "q", "query", role="query"))[1].retrieved_items
+    for key in ("normalized_recency_score", "normalized_relevance_score"):
+        values = [item[key] for item in items]
+        assert min(values) == 0.0 and max(values) == 1.0, (key, values)
+    assert all(0.0 <= item["score"] <= 5.5 for item in items)     # weights 0.5 + 3 + 2
+
+
 def test_episodic_components_are_minmax_normalized():
     class _ControlledEmbedder:
         vectors = {"first": [1.0, 0.0], "second": [0.0, 1.0], "third": [0.5, 0.5], "query": [1.0, 0.0]}
@@ -134,7 +152,7 @@ class _StrategyBiasedLLM(MockBackend):
     """Answers '42' only when the RAG memory label is present and 42 is in the memory section."""
     def generate(self, prompt, max_new_tokens, temperature):
         r = super().generate(prompt, max_new_tokens, temperature)
-        if prompt.startswith("Answer the question") and "Memories:" in prompt and "42" in prompt.split("Question:")[0]:
+        if isinstance(prompt, str) and prompt.startswith("Answer the question") and "Memories:" in prompt and "42" in prompt.split("Question:")[0]:
             r.response = "42"
         return r
 
@@ -150,7 +168,7 @@ def test_labelers_on_non_tied_data():
     turns.append(Turn("q0001", "x", "What is the code?", expected_answer="42", ground_truth_evidence_turn_ids=["D1_2"],
                       role="query", category="single-hop", metadata={"metric": "locomo_f1", "category_id": 4}))
     s = TaskSession("lm2", "locomo", "factual_recall", "dense", turns, metadata={"conv_id": "c9"})
-    b = {"rag": lambda: RAGAgent(llm, EMB), "episodic": lambda: EpisodicAgent(llm, EMB, 2), "mem1": lambda: MEM1Agent(llm)}
+    b = {"rag": lambda: RAGAgent(llm, EMB), "episodic": lambda: EpisodicV2Agent(llm, EMB, 2), "mem1": lambda: MEM1Agent(llm)}
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         comp = run_phase1([s], [1], ["rag", "episodic", "mem1"], lambda x: b[x](), llm, root, {"model": {}}, "t")[0]

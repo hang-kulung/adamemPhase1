@@ -61,6 +61,12 @@ def test_artifact_file_references_resolve_inside_data_root():
         assert _artifact_text({"content_ref": "policy.txt"}, root) == "hotel cap is 200"
 
 
+def test_long_inline_artifact_text_is_not_treated_as_a_path():
+    text = "Policy: " + "hotel accommodation is reimbursed. " * 30
+    with tempfile.TemporaryDirectory() as d:
+        assert _artifact_text({"content_ref": text}, Path(d)) == text
+
+
 def test_deterministic_normalization_and_judge_parse():
     assert deterministic_match("A Pescatarian!", "Pescatarian")[0]
     assert deterministic_match("fish is fine", "Pescatarian", ["Pescatarian", "fish is fine"])[0]
