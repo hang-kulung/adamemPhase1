@@ -113,6 +113,12 @@ MAB512_FULL_PLAN = {**FULL_PLAN, "steps": [_MAB512_FULL], "stop_after_hours": 6.
 MAB512_FULL_MEM1_PLAN = {**_MEM1, "stop_after_hours": 11.0, "vllm_timeout_s": 900,
                          "steps": [{**_MAB512_FULL, "mem1_ingest": "tool_result"}]}
 
+# Episodic v2 pilot: one sample per benchmark, each already run with the previous Episodic version.
+EPI2_PILOT_PLAN = {**FULL_PLAN, "strategies": ["episodic"], "stop_after_hours": 2.5,
+                   "steps": [{"full": False, "benchmarks": ["locomo", "ama"]},
+                             {"variant": "agents_s005", "benchmarks": ["adamem"]},
+                             {"variant": "agents_chunk512_pilot", "benchmarks": ["mab"]}]}
+
 
 def mem1_full_plan(framing: str) -> dict:
     """Whole benchmarks, one framing (chosen from the pilot)."""
@@ -125,7 +131,7 @@ def plan_for(args) -> dict:
         raise SystemExit("--plan mem1-full needs --mem1-ingest tool_result|user_observation")
     return {"full": FULL_PLAN, "smoke": SMOKE_PLAN, "mem1-pilot": MEM1_PILOT_PLAN,
             "mab512-pilot": MAB512_PILOT_PLAN, "mab512-pilot-mem1": MAB512_PILOT_MEM1_PLAN,
-            "mab512-full": MAB512_FULL_PLAN, "mab512-full-mem1": MAB512_FULL_MEM1_PLAN,
+            "epi2-pilot": EPI2_PILOT_PLAN, "mab512-full": MAB512_FULL_PLAN, "mab512-full-mem1": MAB512_FULL_MEM1_PLAN,
             "mem1-full": mem1_full_plan(args.mem1_ingest) if args.plan == "mem1-full" else None}[
         "smoke" if args.smoke else args.plan]
 
@@ -477,7 +483,8 @@ def main() -> None:
     ap.add_argument("command", choices=("ship", "status", "fetch", "resume", "loop"))
     ap.add_argument("--smoke", action="store_true", help="with a new stamp: LoCoMo conv-26 only (short check)")
     ap.add_argument("--plan", choices=("full", "smoke", "mem1-pilot", "mem1-full", "mab512-pilot",
-                                           "mab512-pilot-mem1", "mab512-full", "mab512-full-mem1"),
+                                           "mab512-pilot-mem1", "mab512-full", "mab512-full-mem1",
+                                           "epi2-pilot"),
                     default="full",
                     help="with a new stamp: what to run (default: RAG + Episodic whole benchmarks)")
     ap.add_argument("--mem1-ingest", choices=("tool_result", "user_observation"),

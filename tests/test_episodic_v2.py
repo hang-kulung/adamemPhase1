@@ -237,6 +237,18 @@ def test_agent_model_configs_run_episodic_v2(name, tmp_path, monkeypatch):
     assert open_cache(config, tmp_path).path == tmp_path / "run" / "c.jsonl"
 
 
+def test_kaggle_pilot_plan_runs_one_sample_per_benchmark():
+    import argparse
+    from scripts import kaggle_agent_runs as kaggle
+    plan = kaggle.plan_for(argparse.Namespace(plan="epi2-pilot", smoke=False, mem1_ingest=None))
+    assert plan["strategies"] == ["episodic"] and plan["model"] == "qwen25_7b_base"
+    picked = {b: _load(f"phase1_{b}_{step.get('variant', 'agents')}.yaml")["benchmark"]
+              for step in plan["steps"] for b in step["benchmarks"]}
+    assert set(picked) == {"locomo", "ama", "adamem", "mab"} and picked["locomo"]["num_windows"] == 1
+    assert all(len(picked[b]["session_ids"]) == 1 for b in ("ama", "adamem", "mab"))
+    assert picked["mab"]["chunk_tokens"] == 512
+
+
 def test_rag_runs_keep_their_config_block():
     config = _load("phase1_mab_agents_chunk512.yaml")
     resolve_model(config, "rag", mock=True)
