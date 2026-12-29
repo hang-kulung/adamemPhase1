@@ -19,6 +19,12 @@ Prompts: the model is the plain base Qwen2.5-7B, so answers and reflections use 
 prefilled-<output> format of agents/prompting.py. Answers use the same system prompt and memory lines
 as the previous version (agents/episodic/prompts/system.md); reflections use prompts/reflection_system.md
 and are stored only when the model closes its <output> tag. Ratings are a plain completion.
+
+Optional settings, off by default so that earlier v2 runs stay reproducible:
+  rating_prompt: v2      worked examples (prompts/rating_v2.txt) instead of the instruction alone
+  reflection_prompt: v2  tells message dates from event dates, and new values from replaced ones
+  reflection_slots: N    reflections stop competing with messages: the top_k best messages are
+                         retrieved, ranked as if no reflection existed, plus the N best reflections
 """
 from __future__ import annotations
 
@@ -40,7 +46,6 @@ from llm.qwen_wrapper import LLMBackend
 from schema.task_session import Turn
 
 VERSION = "episodic_v2"
-IMPORTANCE_RULE = "llm_rating_v1"
 WEIGHTS = {"recency": 0.5, "relevance": 3.0, "importance": 2.0}
 FALLBACK_IMPORTANCE = 5.0        # used, and logged as rating_ok=False, when a rating is unreadable
 RATING_MAX_NEW_TOKENS = 8
@@ -57,16 +62,35 @@ RATING_PROMPT = (
     "Memory: {memory}\n"
     "Rating:")
 SYSTEM_PROMPT_FILE = ANSWER_PROMPTS_DIR / "system.md"
-REFLECTION_PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "reflection_system.md"
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+REFLECTION_PROMPT_FILES = {"v1": PROMPTS_DIR / "reflection_system.md",
+                           "v2": PROMPTS_DIR / "reflection_system_v2.md"}
+RATING_PROMPT_VERSIONS = ("v1", "v2")
 
 _CONFIG_KEYS = {"reflection_importance_threshold", "reflection_max_new_tokens", "retrieval_weights",
-                "recency_decay", "top_k"}
+                "recency_decay", "top_k", "rating_prompt", "reflection_prompt", "reflection_slots"}
 _RATING_RX = re.compile(r"(?<![\d.])(10|[1-9])(?!\d|\.\d)")
-_SCALE_RX = re.compile(r"\b1\s*(?:to|-|–)\s*10\b", re.IGNORECASE)
+_SCALE_RX = re.compile(r"\b1\s*(?:to|and|-|–)\s*10\b", re.IGNORECASE)
+
+
+def load_rating_prompt(version: str = "v1") -> str:
+    if version not in RATING_PROMPT_VERSIONS:
+        raise ValueError(f"rating_prompt must be one of {RATING_PROMPT_VERSIONS}, got {version!r}")
+    return RATING_PROMPT if version == "v1" else prompting.load_prompt(PROMPTS_DIR / f"rating_{version}.txt")
+
+
+def load_reflection_prompt(version: str = "v1") -> str:
+    if version not in REFLECTION_PROMPT_FILES:
+        raise ValueError(f"reflection_prompt must be one of {tuple(REFLECTION_PROMPT_FILES)}, got {version!r}")
+    return prompting.load_prompt(REFLECTION_PROMPT_FILES[version])
+
+
+def importance_rule(rating_prompt: str = "v1") -> str:
+    return f"llm_rating_{rating_prompt}"
 
 
 def parse_rating(response: str) -> Optional[float]:
-    """First whole number from 1 to 10, ignoring an echoed '1 to 10' scale."""
+    """First whole number from 1 to 10, ignoring an echoed '1 to 10' or '1 and 10' scale."""
     match = _RATING_RX.search(_SCALE_RX.sub(" ", response))
     return float(match.group(1)) if match else None
 
@@ -83,7 +107,8 @@ class EpisodicV2Agent(MemoryAgent):
                  retrieval_weights: Optional[dict] = None, top_k: int = 5,
                  max_new_tokens: int = 512, temperature: float = 0.0,
                  reflection_max_new_tokens: int = 200, recency_decay: float = 0.99,
-                 cache: Optional[LLMCallCache] = None):
+                 cache: Optional[LLMCallCache] = None, rating_prompt: str = "v1",
+                 reflection_prompt: str = "v1", reflection_slots: Optional[int] = None):
         weights = dict(retrieval_weights or WEIGHTS)
         if set(weights) != set(WEIGHTS):
             raise ValueError(f"retrieval_weights needs exactly {sorted(WEIGHTS)}, got {sorted(weights)}")
@@ -91,8 +116,13 @@ class EpisodicV2Agent(MemoryAgent):
             raise ValueError("reflection_importance_threshold must be positive")
         if not 0.0 < recency_decay <= 1.0:
             raise ValueError("recency_decay must be in (0, 1]")
+        if reflection_slots is not None and (type(reflection_slots) is not int or reflection_slots < 0):
+            raise ValueError("reflection_slots must be a whole number, or absent")
         self.system_prompt = prompting.load_prompt(SYSTEM_PROMPT_FILE)
-        self.reflection_prompt = prompting.load_prompt(REFLECTION_PROMPT_FILE)
+        self.rating_prompt = load_rating_prompt(rating_prompt)
+        self.importance_rule = importance_rule(rating_prompt)
+        self.reflection_prompt = load_reflection_prompt(reflection_prompt)
+        self.reflection_slots = reflection_slots
         self.llm = llm
         self.embedder = embedder
         self.reflection_importance_threshold = float(reflection_importance_threshold)
@@ -135,7 +165,7 @@ class EpisodicV2Agent(MemoryAgent):
     def _store_turn(self, turn: Turn, content: str) -> tuple[list[WriteRecord], Optional[GenerationRecord]]:
         t0 = time.perf_counter()
         result = self.cache.generate(
-            self.llm, "rating", RATING_PROMPT.format(memory=content), RATING_MAX_NEW_TOKENS)
+            self.llm, "rating", self.rating_prompt.replace("{memory}", content), RATING_MAX_NEW_TOKENS)
         rating = parse_rating(result.response)
         importance = FALLBACK_IMPORTANCE if rating is None else rating
         episode_id = f"epi_{turn.turn_id}"
@@ -143,7 +173,7 @@ class EpisodicV2Agent(MemoryAgent):
         writes = [WriteRecord(turn.turn_id, episode_id, content, "episodic",
                               (time.perf_counter() - t0) * 1000,
                               {"source_turn_id": turn.turn_id, "importance": importance,
-                               "importance_rule": IMPORTANCE_RULE, "rating_ok": rating is not None,
+                               "importance_rule": self.importance_rule, "rating_ok": rating is not None,
                                "rating_response": result.response, "rating_cached": result.cache_hit,
                                "rating_latency_ms": result.generation_latency_ms})]
         pending = self._pending()
@@ -189,28 +219,43 @@ class EpisodicV2Agent(MemoryAgent):
 
     # ---- reading -------------------------------------------------------------------------------
 
+    def _best(self, rows: list[tuple], query: np.ndarray, limit: int) -> list[dict[str, Any]]:
+        """The `limit` best-scoring rows (oldest first on input), each score scaled over `rows`."""
+        if not rows:
+            return []
+        raw = {"recency": self.recency_decay ** np.arange(len(rows) - 1, -1, -1, dtype=float),
+               "relevance": np.array([float(np.dot(query, np.frombuffer(r[3], dtype=np.float32)))
+                                      for r in rows]),
+               "importance": np.array([r[2] for r in rows], dtype=float)}
+        norm = {name: _minmax(values) for name, values in raw.items()}
+        scores = sum(self.retrieval_weights[name] * norm[name] for name in raw)
+        return [{"memory_id": rows[i][0], "content": rows[i][1], "score": float(scores[i]), "rank": rank,
+                 **{f"{name}_score": float(raw[name][i]) for name in raw},
+                 **{f"normalized_{name}_score": float(norm[name][i]) for name in raw},
+                 "is_reflection": bool(rows[i][4]), "source_turn_ids": json.loads(rows[i][5])}
+                for rank, i in enumerate(np.argsort(-scores, kind="stable")[:limit], 1)]
+
     def retrieve(self, turn: Turn) -> tuple[str, RetrievalRecord]:
         t0 = time.perf_counter()
         rows = self._conn.execute(
             "SELECT episode_id, content, importance, embedding, is_reflection, source_turn_ids "
             "FROM episodes ORDER BY seq").fetchall()
         items: list[dict[str, Any]] = []
+        details: dict[str, Any] = {"weights": self.retrieval_weights, "recency_decay": self.recency_decay}
         if rows:
             query = np.asarray(self.embedder.encode(turn.observation), dtype=np.float32)
-            raw = {"recency": self.recency_decay ** np.arange(len(rows) - 1, -1, -1, dtype=float),
-                   "relevance": np.array([float(np.dot(query, np.frombuffer(r[3], dtype=np.float32)))
-                                          for r in rows]),
-                   "importance": np.array([r[2] for r in rows], dtype=float)}
-            norm = {name: _minmax(values) for name, values in raw.items()}
-            scores = sum(self.retrieval_weights[name] * norm[name] for name in raw)
-            for rank, i in enumerate(np.argsort(-scores, kind="stable")[: self.top_k], 1):
-                items.append({
-                    "memory_id": rows[i][0], "content": rows[i][1], "score": float(scores[i]), "rank": rank,
-                    **{f"{name}_score": float(raw[name][i]) for name in raw},
-                    **{f"normalized_{name}_score": float(norm[name][i]) for name in raw},
-                    "is_reflection": bool(rows[i][4]), "source_turn_ids": json.loads(rows[i][5])})
+            if self.reflection_slots is None:
+                items = self._best(rows, query, self.top_k)
+            else:
+                # Scored apart, so a reflection changes neither which messages are found nor their
+                # scores. Reflections follow the messages; their scores are not comparable.
+                items = self._best([r for r in rows if not r[4]], query, self.top_k)
+                for item in self._best([r for r in rows if r[4]], query, self.reflection_slots):
+                    items.append({**item, "rank": len(items) + 1})
+        if self.reflection_slots is not None:
+            details["reflection_slots"] = self.reflection_slots
         record = RetrievalRecord(turn.turn_id, turn.observation, items, (time.perf_counter() - t0) * 1000,
-                                 {"weights": self.retrieval_weights, "recency_decay": self.recency_decay})
+                                 details)
         return format_memory_lines(items), record
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
@@ -267,9 +312,11 @@ def prepare_episodic_config(config: dict[str, Any]) -> None:
             f"this config is for the previous Episodic version, which the runners no longer use (unsupported keys: {unknown or 'none'}; "
             "reflection_importance_threshold is required). Use a configs/phase5_* or configs/phase1_*_agents* "
             "config, or check out commit 0535eb3 to reproduce old Episodic runs.")
-    prompts = json.dumps([RATING_PROMPT, RATING_MAX_NEW_TOKENS, prompting.load_prompt(REFLECTION_PROMPT_FILE)])
+    rating_version = block.get("rating_prompt", "v1")
+    prompts = json.dumps([load_rating_prompt(rating_version), RATING_MAX_NEW_TOKENS,
+                          load_reflection_prompt(block.get("reflection_prompt", "v1"))])
     config["_episodic_version"] = VERSION
-    config["_episodic_importance"] = {"rule_name": IMPORTANCE_RULE,
+    config["_episodic_importance"] = {"rule_name": importance_rule(rating_version),
                                       "rule_sha256": hashlib.sha256(prompts.encode()).hexdigest()}
 
 

@@ -1,0 +1,36 @@
+Rate how important each memory is to remember for later, on a scale of 1 to 10.
+1-2: greetings, thanks, small talk, "let me check that", and steps that failed or returned nothing useful.
+3-4: questions and requests, and replies that only confirm or repeat what was just said.
+5-6: ordinary details, opinions and feelings.
+7-8: new facts: names, numbers, dates, preferences, plans, task instructions, and tool results or documents that contain data.
+9-10: major life events, final decisions, and changes or corrections to an earlier fact.
+
+Memory: [9:14 am on 3 March, 2021] Priyanka: Morning! Hope you slept well.
+Rating: 1
+
+Memory: Tomas: I'm allergic to pistachios, so please book somewhere with other options.
+Rating: 8
+
+Memory: Step 4: Action: open_page: catalogue Observation: {'error': 'Connection timed out'}
+Rating: 2
+
+Memory: assistant: Got it, pistachio allergy noted.
+Rating: 3
+
+Memory: tool lookup_order: {"order": 5512, "status": "shipped", "arrives": "2021-04-09"}
+Rating: 8
+
+Memory: user: Change of plan, the recital is moving from the church to the town library.
+Rating: 9
+
+Memory: Tomas: That film was a bit slow, but I liked the music.
+Rating: 5
+
+Memory: user: When does the parcel arrive?
+Rating: 3
+
+Memory: 40. The Oriel Bridge was designed by Hana Weiss. 41. The mayor of Pellam is Otto Brandt. 42. Lake Sorrel lies in the north of Pellam.
+Rating: 7
+
+Memory: {memory}
+Rating:

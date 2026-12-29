@@ -1,0 +1,63 @@
+# Episodic v2 round 1: the same sample as configs/phase1_mab_agents_chunk512_pilot.yaml, with the round 1 settings in
+# configs/agent_models_epi2_r1.yaml. The `episodic` block below is the previous version's and is replaced.
+experiment:
+  name: adamem_phase1_mab_agents_epi2_r1
+  version: agents_epi2_r1
+model:
+  source: agent_models      # resolved per strategy by runner/agent_runs.py
+  agent_models_file: configs/agent_models_epi2_r1.yaml
+  temperature: 0.0
+  max_new_tokens: 256       # RAG/Episodic answer budget (generation stops at </output>)
+strategies:
+- rag
+- episodic
+- mem1
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  dim: 384
+  backend: remote
+rag:
+  top_k: 5
+episodic:
+  reflection_interval_turns: 5
+  retrieval_weights:
+    recency: 0.34
+    relevance: 0.33
+    importance: 0.33
+  top_k: 5
+  reflection_max_new_tokens: 200
+mem1:
+  is_state_max_tokens: 512
+  max_new_tokens: 1024      # <IS> + answer; generation stops at the end-of-text token
+tool_mode:
+  replay: true
+  strict: true
+benchmark:
+  name: memoryagentbench
+  data_path: benchmarks/memoryagentbench/data/Conflict_Resolution.parquet
+  subsets:
+  - fc_sh
+  - fc_mh
+  context_lengths:
+  - 6000
+  - 32000
+  chunk_tokens: 512
+  num_contexts: null
+  max_questions: null
+  window_seed: 1337
+  session_ids:
+  - mab_fc_sh_6k_r4
+evaluation:
+  primary_metric: task_success_rate
+  tie_breaker: mean_accuracy
+pilot:
+  seeds:
+  - 1337
+logging:
+  export_memory_state: true
+paths:
+  outputs_root: outputs   # outputs/<benchmark>__agents[__mock]__<timestamp>/
+versions:
+  prompt_version: agents_v1
+  evaluation_version: mab_match_v1
+  labeling_version: label_v2

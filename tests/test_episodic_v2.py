@@ -279,3 +279,88 @@ def test_cache_uses_the_registry_model_that_serves_episodic(tmp_path):
 def test_runners_only_use_v2(name):
     source = (ROOT / "scripts" / f"run_{name}.py").read_text(encoding="utf-8")
     assert "agents.episodic_v2" in source and "agents.episodic." not in source
+
+
+# ---- round 1 settings (off by default) ----------------------------------------------------------
+
+class LastMemoryLLM(FakeLLM):
+    """FakeLLM for a rating prompt that has worked examples before the real memory."""
+
+    def generate(self, prompt, max_new_tokens, temperature, stop=None):
+        if not prompt.endswith("<output>"):
+            self.ratings.append(prompt)
+            return GenerationResult(prompt.rsplit("Memory: ", 1)[1].split("\n")[0].split("|")[2], 1.0)
+        return super().generate(prompt, max_new_tokens, temperature, stop)
+
+
+def test_scale_echo_with_and_is_not_read_as_a_rating_of_1():
+    assert parse_rating("a number between 1 and 10: 8") == 8 and parse_rating("between 1 and 10") is None
+
+
+def test_rating_prompt_v2_ends_with_the_memory_and_keeps_braces():
+    llm = LastMemoryLLM()
+    agent = make(llm, rating_prompt="v2")
+    writes, _ = agent.observe(Turn("D1_1", None, 'm {"a": 1}|0.5|7', role="ingest"))
+    assert llm.ratings[0].endswith('\n\nMemory: m {"a": 1}|0.5|7\nRating:') and "{memory}" not in llm.ratings[0]
+    assert writes[0].strategy_specific["importance"] == 7
+    assert writes[0].strategy_specific["importance_rule"] == "llm_rating_v2"
+
+
+def test_reflection_slot_never_changes_which_messages_are_retrieved():
+    ratings, sims = [9, 2, 8, 5, 10, 3, 7, 6, 4, 8], [.1, .9, .4, .8, .2, .7, .3, .95, .6, .5]
+
+    def filled(**kwargs):
+        agent = make(FakeLLM(summary="summary|0.99</output>"), **kwargs)
+        for i, (r, s) in enumerate(zip(ratings, sims)):
+            agent.observe(Turn(f"D1_{i}", None, f"m{i}|{s}|{r}", role="ingest"))
+        return agent.retrieve(QUERY)
+    context, record = filled(reflection_slots=1, reflection_importance_threshold=20)
+    plain = filled(reflection_importance_threshold=10 ** 9)[1].retrieved_items
+    items = record.retrieved_items
+    assert items[:5] == plain and [i["is_reflection"] for i in items] == [False] * 5 + [True]
+    assert [i["rank"] for i in items] == [1, 2, 3, 4, 5, 6] and context.splitlines()[5].startswith("6. [refl_")
+    assert record.strategy_specific["reflection_slots"] == 1
+    competing = filled(reflection_importance_threshold=20)[1]
+    assert len(competing.retrieved_items) == 5 and any(i["is_reflection"] for i in competing.retrieved_items)
+    assert "reflection_slots" not in competing.strategy_specific
+    assert filled(reflection_slots=0, reflection_importance_threshold=20)[1].retrieved_items == plain
+
+
+def test_reflection_slot_is_left_empty_without_reflections():
+    agent = make(reflection_slots=1)
+    assert agent.retrieve(QUERY)[1].retrieved_items == []
+    feed(agent, [5] * 7)
+    assert len(agent.retrieve(QUERY)[1].retrieved_items) == 5
+
+
+@pytest.mark.parametrize("kwargs", [{"rating_prompt": "v9"}, {"reflection_prompt": "v9"}, {"reflection_slots": -1},
+                                    {"reflection_slots": True}])
+def test_invalid_round1_settings_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        make(**kwargs)
+
+
+@pytest.mark.parametrize("bench, source", [("locomo", "agents"), ("ama", "agents"), ("adamem", "agents_s005"),
+                                           ("mab", "agents_chunk512_pilot")])
+def test_round1_configs_change_only_the_round1_settings(bench, source):
+    def resolved(name):
+        config = _load(f"phase1_{bench}_{name}.yaml")
+        resolve_model(config, "episodic", mock=False)
+        config["strategies"] = ["episodic"]
+        prepare_episodic_config(config)
+        return config
+    old, new = resolved(source), resolved("agents_epi2_r1")
+    assert new["episodic"] == {**old["episodic"], "rating_prompt": "v2", "reflection_prompt": "v2",
+                               "reflection_slots": 1}
+    assert new["_episodic_importance"]["rule_name"] == "llm_rating_v2"
+    assert new["_episodic_importance"]["rule_sha256"] != old["_episodic_importance"]["rule_sha256"]
+    skip = ("experiment", "episodic", "_episodic_importance")
+    assert {k: v for k, v in new.items() if k not in skip} == {k: v for k, v in old.items() if k not in skip}
+
+
+def test_kaggle_round1_plan_covers_the_pilot_samples():
+    import argparse
+    from scripts import kaggle_agent_runs as kaggle
+    plan = kaggle.plan_for(argparse.Namespace(plan="epi2-round1", smoke=False, mem1_ingest=None))
+    assert plan["strategies"] == ["episodic"] and plan["model"] == "qwen25_7b_base"
+    assert plan["steps"] == [{"variant": "agents_epi2_r1", "benchmarks": ["locomo", "ama", "adamem", "mab"]}]

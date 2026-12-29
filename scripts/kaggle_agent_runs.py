@@ -119,6 +119,10 @@ EPI2_PILOT_PLAN = {**FULL_PLAN, "strategies": ["episodic"], "stop_after_hours": 
                              {"variant": "agents_s005", "benchmarks": ["adamem"]},
                              {"variant": "agents_chunk512_pilot", "benchmarks": ["mab"]}]}
 
+# The same four samples with the round 1 changes (configs/agent_models_epi2_r1.yaml).
+EPI2_ROUND1_PLAN = {**EPI2_PILOT_PLAN, "steps": [{"variant": "agents_epi2_r1",
+                                                  "benchmarks": ["locomo", "ama", "adamem", "mab"]}]}
+
 
 def mem1_full_plan(framing: str) -> dict:
     """Whole benchmarks, one framing (chosen from the pilot)."""
@@ -131,7 +135,7 @@ def plan_for(args) -> dict:
         raise SystemExit("--plan mem1-full needs --mem1-ingest tool_result|user_observation")
     return {"full": FULL_PLAN, "smoke": SMOKE_PLAN, "mem1-pilot": MEM1_PILOT_PLAN,
             "mab512-pilot": MAB512_PILOT_PLAN, "mab512-pilot-mem1": MAB512_PILOT_MEM1_PLAN,
-            "epi2-pilot": EPI2_PILOT_PLAN, "mab512-full": MAB512_FULL_PLAN, "mab512-full-mem1": MAB512_FULL_MEM1_PLAN,
+            "epi2-pilot": EPI2_PILOT_PLAN, "epi2-round1": EPI2_ROUND1_PLAN, "mab512-full": MAB512_FULL_PLAN, "mab512-full-mem1": MAB512_FULL_MEM1_PLAN,
             "mem1-full": mem1_full_plan(args.mem1_ingest) if args.plan == "mem1-full" else None}[
         "smoke" if args.smoke else args.plan]
 
@@ -484,7 +488,7 @@ def main() -> None:
     ap.add_argument("--smoke", action="store_true", help="with a new stamp: LoCoMo conv-26 only (short check)")
     ap.add_argument("--plan", choices=("full", "smoke", "mem1-pilot", "mem1-full", "mab512-pilot",
                                            "mab512-pilot-mem1", "mab512-full", "mab512-full-mem1",
-                                           "epi2-pilot"),
+                                           "epi2-pilot", "epi2-round1"),
                     default="full",
                     help="with a new stamp: what to run (default: RAG + Episodic whole benchmarks)")
     ap.add_argument("--mem1-ingest", choices=("tool_result", "user_observation"),
