@@ -22,6 +22,7 @@ QUERY = Turn("q1", "q", "query", role="query")
 
 class Embedder:
     """Text 'name|0.9|7' has cosine 0.9 with the query (and is rated 7 by the fake LLM)."""
+    dim = 2
 
     def encode(self, text):
         s = 1.0 if text == "query" else float(text.split("|")[1])
@@ -364,3 +365,100 @@ def test_kaggle_round1_plan_covers_the_pilot_samples():
     plan = kaggle.plan_for(argparse.Namespace(plan="epi2-round1", smoke=False, mem1_ingest=None))
     assert plan["strategies"] == ["episodic"] and plan["model"] == "qwen25_7b_base"
     assert plan["steps"] == [{"variant": "agents_epi2_r1", "benchmarks": ["locomo", "ama", "adamem", "mab"]}]
+
+
+# ---- round 2 settings (off by default) ----------------------------------------------------------
+
+def _filled(agent, rows, k0=0):
+    for i, (sim, rating) in enumerate(rows, k0):
+        agent.observe(Turn(f"D1_{i}", None, f"m{i}|{sim}|{rating}", role="ingest"))
+    return agent
+
+
+ROWS = [(.1, 9), (.9, 2), (.4, 8), (.8, 5), (.2, 10), (.7, 3), (.3, 7), (.95, 6), (.6, 4), (.5, 8)]
+
+
+def test_time_order_changes_only_the_order_of_the_lines():
+    kwargs = dict(reflection_slots=1, reflection_importance_threshold=20)
+    ranked_text, ranked = _filled(make(FakeLLM(summary="summary|0.99</output>"), **kwargs), ROWS).retrieve(QUERY)
+    timed_text, timed = _filled(make(FakeLLM(summary="summary|0.99</output>"), memory_order="time", **kwargs),
+                                ROWS).retrieve(QUERY)
+    assert timed.retrieved_items == ranked.retrieved_items       # same memories, scores and logged ranks
+    def bodies(text):
+        return [line.split(". ", 1)[1] for line in text.splitlines()]
+    assert sorted(bodies(timed_text)) == sorted(bodies(ranked_text)) and timed_text != ranked_text
+    assert [line.split(". ")[0] for line in timed_text.splitlines()] == ["1", "2", "3", "4", "5", "6"]
+    order = timed.strategy_specific["prompt_order"]
+    # turn number, and a reflection right after the message that triggered it
+    keys = [(int(i.rsplit("_", 1)[1]), i.startswith("refl_")) for i in order]
+    assert keys == sorted(keys) and sum(k[1] for k in keys) == 1
+    assert "prompt_order" not in ranked.strategy_specific
+
+
+def test_a_correction_is_listed_after_the_summary_it_corrects():
+    agent = make(FakeLLM(summary="Sam leads|0.9</output>"), memory_order="time", reflection_slots=1,
+                 reflection_importance_threshold=10)
+    _filled(agent, [(.2, 5), (.1, 5)])
+    _filled(agent, [(.95, 9)], k0=2)
+    text, record = agent.retrieve(QUERY)
+    assert [i["is_reflection"] for i in record.retrieved_items] == [False, False, False, True]
+    assert "Sam leads" in text.splitlines()[2] and "m2|" in text.splitlines()[3]
+
+
+def test_time_order_uses_a_prompt_that_says_so_and_handles_an_empty_memory():
+    agent = make(memory_order="time")
+    assert "from oldest to newest" in agent.system_prompt and "ranked by" not in agent.system_prompt
+    assert "ranked by" in make().system_prompt
+    text, record = agent.retrieve(QUERY)
+    assert text == make().retrieve(QUERY)[0] and record.retrieved_items == []
+    with pytest.raises(ValueError):
+        make(memory_order="newest")
+
+
+def test_rag_time_order_keeps_what_was_retrieved(tmp_path):
+    from agents.rag.agent import RAGAgent
+    def rag(**kwargs):
+        return _filled(RAGAgent(FakeLLM(), Embedder(), **kwargs), ROWS)
+    (ranked_text, ranked), (timed_text, timed) = rag().retrieve(QUERY), rag(memory_order="time").retrieve(QUERY)
+    assert timed.retrieved_items == ranked.retrieved_items and timed_text != ranked_text
+    assert [i.rsplit("_", 1)[1] for i in timed.strategy_specific["prompt_order"]] == ["1", "3", "5", "7", "8"]
+    agent = rag(memory_order="time")
+    agent.export_state(tmp_path)
+    again = RAGAgent(FakeLLM(), Embedder(), memory_order="time")
+    again.restore_state(tmp_path)
+    assert again.retrieve(QUERY)[0] == timed_text
+    assert "from oldest to newest" in agent.system_prompt and "most relevant first" in rag().system_prompt
+
+
+def test_rating_prompt_v3_ends_with_the_memory():
+    llm = LastMemoryLLM()
+    writes, _ = make(llm, rating_prompt="v3").observe(Turn("D1_1", None, 'm {"a": 1}|0.5|7', role="ingest"))
+    assert llm.ratings[0].endswith('\n\nMemory: m {"a": 1}|0.5|7\nRating:') and "{memory}" not in llm.ratings[0]
+    assert writes[0].strategy_specific["importance"] == 7
+    assert writes[0].strategy_specific["importance_rule"] == "llm_rating_v3"
+
+
+@pytest.mark.parametrize("bench", ["locomo", "ama", "adamem", "mab"])
+def test_round2_configs_change_only_the_round2_settings(bench):
+    def resolved(version, strategy):
+        config = _load(f"phase1_{bench}_agents_epi2_{version}.yaml")
+        resolve_model(config, strategy, mock=False)
+        config["strategies"] = [strategy]
+        prepare_episodic_config(config)
+        return config
+    old, new = resolved("r1", "episodic"), resolved("r2", "episodic")
+    assert new["episodic"] == {**old["episodic"], "rating_prompt": "v3", "memory_order": "time"}
+    assert new["episodic"]["retrieval_weights"] == {"recency": 0.5, "relevance": 3.0, "importance": 2.0}
+    skip = ("experiment", "episodic", "_episodic_importance", "model")
+    assert {k: v for k, v in new.items() if k not in skip} == {k: v for k, v in old.items() if k not in skip}
+    assert new["model"] == old["model"]
+    old, new = resolved("r1", "rag"), resolved("r2", "rag")
+    assert "memory_order" not in old["rag"] and new["rag"] == {**old["rag"], "memory_order": "time"}
+
+
+def test_kaggle_round2_plan_runs_rag_and_episodic():
+    import argparse
+    from scripts import kaggle_agent_runs as kaggle
+    plan = kaggle.plan_for(argparse.Namespace(plan="epi2-round2", smoke=False, mem1_ingest=None))
+    assert plan["strategies"] == ["rag", "episodic"] and plan["model"] == "qwen25_7b_base"
+    assert plan["steps"] == [{"variant": "agents_epi2_r2", "benchmarks": ["locomo", "ama", "adamem", "mab"]}]

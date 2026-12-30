@@ -1,0 +1,50 @@
+Rate how important each memory is to remember for later, on a scale of 1 to 10. Judge the information it contains, not how warm or excited it sounds.
+1-2: no information: a greeting, a bare thank-you, a step that failed or returned nothing.
+3-4: a question or request, a reply that only confirms or repeats, praise, encouragement, and general remarks about life or feelings.
+5-6: an opinion, or a feeling about something that happened.
+7: a document or a list of facts.
+8: a new fact: who does what, names, numbers, dates, places, preferences, plans, task instructions, tool results that contain data, and anything a person says they did, have or will do, above all when they say when.
+9-10: a change or correction to an earlier fact, a final decision, a major life event.
+When a message opens with thanks or praise and then tells something new, rate the new part.
+
+Memory: [9:14 am on 3 March, 2021] Priyanka: Morning! Hope you slept well.
+Rating: 1
+
+Memory: Tomasz: I'm allergic to pistachios, so please book somewhere with other options.
+Rating: 8
+
+Memory: [9:20 am on 3 March, 2021] Priyanka: Thank you, Tomasz! We tried the new climbing wall last Tuesday and the twins didn't want to leave.
+Rating: 8
+
+Memory: [9:21 am on 3 March, 2021] Tomasz: So true, good friends carry us through everything!
+Rating: 3
+
+Memory: Step 4: Action: open_page: catalogue Observation: {'error': 'Connection timed out'}
+Rating: 2
+
+Memory: user: Ingrid will handle the catering.
+Rating: 8
+
+Memory: assistant: Got it, Ingrid is on catering.
+Rating: 3
+
+Memory: tool lookup_order: {"order": 5512, "status": "shipped", "arrives": "2021-04-09"}
+Rating: 8
+
+Memory: user: Change of plan, the recital is moving from the church to the town library.
+Rating: 9
+
+Memory: user: When does the parcel arrive?
+Rating: 3
+
+Memory: Tomasz: That film was a bit slow, but I liked the music.
+Rating: 5
+
+Memory: Task: List every bridge in the county that was repaired after 1990.
+Rating: 8
+
+Memory: 40. The Oriel Bridge was designed by Hana Weiss. 41. The mayor of Pellam is Otto Brandt. 42. Lake Sorrel lies in the north of Pellam.
+Rating: 7
+
+Memory: {memory}
+Rating:

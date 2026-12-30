@@ -80,6 +80,9 @@ def resolve_model(config: dict[str, Any], strategy: Optional[str], *, mock: bool
                 raise SystemExit(f"{MEM1_INGEST_ENV}={framing!r}; expected one of {MEM1_INGEST_FRAMINGS}")
             mem1["ingest_framing"] = framing
         config["mem1"] = mem1
+    if strategy == "rag" and "memory_order" in agents["agents"]["rag"]:
+        # Written only when set, so the config hashes of earlier RAG runs do not change.
+        config["rag"] = {**config["rag"], "memory_order": agents["agents"]["rag"]["memory_order"]}
     if strategy == "episodic":
         # Episodic v2 settings come from configs/agent_models.yaml (agents.episodic), like MEM1's. They
         # replace the config's `episodic` block, which in the agent configs still describes the

@@ -115,6 +115,7 @@ class _FlatIndex:
 
 
 SYSTEM_PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "system.md"
+TIME_ORDER_PROMPT_FILE = SYSTEM_PROMPT_FILE.with_name("system_time.md")
 NO_MEMORIES = "(no memories found)"
 
 
@@ -131,13 +132,16 @@ class RAGAgent(MemoryAgent):
 
     def __init__(self, llm: LLMBackend, embedder, top_k: int = 5,
                  max_new_tokens: int = 128, temperature: float = 0.0,
-                 system_prompt_file: str | Path = SYSTEM_PROMPT_FILE):
+                 system_prompt_file: Optional[str | Path] = None, memory_order: str = "rank"):
         self.llm = llm
         self.embedder = embedder
         self.top_k = top_k
         self.max_new_tokens = max_new_tokens
         self.temperature = temperature
-        self.system_prompt = prompting.load_prompt(system_prompt_file)
+        # "time" lists the same retrieved messages oldest first, with a system prompt that says so.
+        self.memory_order = prompting.check_memory_order(memory_order)
+        self.system_prompt = prompting.load_prompt(system_prompt_file or (
+            TIME_ORDER_PROMPT_FILE if memory_order == "time" else SYSTEM_PROMPT_FILE))
         self.reset()
 
     def reset(self) -> None:
@@ -153,7 +157,11 @@ class RAGAgent(MemoryAgent):
         record = RetrievalRecord(turn.turn_id, turn.observation, items,
                                  (time.perf_counter() - t0) * 1000,
                                  {"similarity": "cosine", "index_backend": "faiss" if self._index._use_faiss else "numpy"})
-        return format_memory_lines(items), record
+        if self.memory_order == "rank":
+            return format_memory_lines(items), record
+        listed = prompting.oldest_first(items, self._index._ids)
+        record.strategy_specific.update(memory_order="time", prompt_order=[i["memory_id"] for i in listed])
+        return format_memory_lines(listed), record
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
         system = prompting.system_with_rule(self.system_prompt, turn.metadata.get(prompting.BENCHMARK_RULE_KEY))

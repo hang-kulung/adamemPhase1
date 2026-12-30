@@ -62,6 +62,23 @@ def system_with_rule(system: str, rule: Optional[str] = None) -> str:
     return system
 
 
+MEMORY_ORDERS = ("rank", "time")      # how retrieved memories are listed: best match first, or oldest first
+
+
+def check_memory_order(value: str) -> str:
+    if value not in MEMORY_ORDERS:
+        raise ValueError(f"memory_order must be one of {MEMORY_ORDERS}, got {value!r}")
+    return value
+
+
+def oldest_first(items: Sequence[dict[str, Any]], stored_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """Copies of the retrieved items in the order they were stored, numbered 1..n for the prompt.
+    The items themselves keep their retrieval rank, which the evaluators use."""
+    position = {memory_id: n for n, memory_id in enumerate(stored_ids)}
+    ordered = sorted(items, key=lambda item: position[item["memory_id"]])
+    return [{**item, "rank": n} for n, item in enumerate(ordered, 1)]
+
+
 def generate_answer(llm: LLMBackend, prompt: str, max_new_tokens: int,
                     temperature: float) -> tuple[GenerationResult, str, dict[str, Any]]:
     """Generate with the answer tag prefilled. Returns (raw result, full response, diagnostics).
