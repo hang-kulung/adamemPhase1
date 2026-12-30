@@ -104,7 +104,8 @@ def main() -> None:
     def agent_builder(strategy: str):
         if strategy == "rag":
             return RAGAgent(routing.for_agent(strategy), embedder,
-                            config["rag"]["top_k"], answer_tokens, temperature)
+                            config["rag"]["top_k"], answer_tokens, temperature,
+                            memory_order=config["rag"].get("memory_order", "rank"))
         if strategy == "episodic":
             return build_episodic_v2_agent(routing.for_agent(strategy), embedder, config["episodic"],
                                            episodic_cache, answer_tokens, temperature)

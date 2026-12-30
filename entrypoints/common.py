@@ -104,7 +104,7 @@ def build_agent(strategy: str, llm: LLMBackend, embedder, config: dict[str, Any]
                          ingest_framing=a.get("ingest_framing"))
     if strategy == "rag":
         return RAGAgent(llm, embedder, top_k=a["top_k"], max_new_tokens=a["max_new_tokens"],
-                        temperature=a["temperature"])
+                        temperature=a["temperature"], memory_order=a.get("memory_order", "rank"))
     if strategy == "episodic":
         return build_episodic_v2_agent(llm, embedder, episodic_settings(a), LLMCallCache(),
                                        a["max_new_tokens"], a["temperature"])

@@ -22,9 +22,13 @@ and are stored only when the model closes its <output> tag. Ratings are a plain 
 
 Optional settings, off by default so that earlier v2 runs stay reproducible:
   rating_prompt: v2      worked examples (prompts/rating_v2.txt) instead of the instruction alone
+  rating_prompt: v3      v2 corrected: rates the information, not the tone (prompts/rating_v3.txt)
   reflection_prompt: v2  tells message dates from event dates, and new values from replaced ones
   reflection_slots: N    reflections stop competing with messages: the top_k best messages are
                          retrieved, ranked as if no reflection existed, plus the N best reflections
+  memory_order: time     lists the retrieved memories oldest first in the answer prompt, with a system
+                         prompt that says so (prompts/system_time.md); a reflection sits right after
+                         its last source message. What is retrieved, and its logged rank, is unchanged
 """
 from __future__ import annotations
 
@@ -63,12 +67,14 @@ RATING_PROMPT = (
     "Rating:")
 SYSTEM_PROMPT_FILE = ANSWER_PROMPTS_DIR / "system.md"
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+TIME_ORDER_PROMPT_FILE = PROMPTS_DIR / "system_time.md"
 REFLECTION_PROMPT_FILES = {"v1": PROMPTS_DIR / "reflection_system.md",
                            "v2": PROMPTS_DIR / "reflection_system_v2.md"}
-RATING_PROMPT_VERSIONS = ("v1", "v2")
+RATING_PROMPT_VERSIONS = ("v1", "v2", "v3")
 
 _CONFIG_KEYS = {"reflection_importance_threshold", "reflection_max_new_tokens", "retrieval_weights",
-                "recency_decay", "top_k", "rating_prompt", "reflection_prompt", "reflection_slots"}
+                "recency_decay", "top_k", "rating_prompt", "reflection_prompt", "reflection_slots",
+                "memory_order"}
 _RATING_RX = re.compile(r"(?<![\d.])(10|[1-9])(?!\d|\.\d)")
 _SCALE_RX = re.compile(r"\b1\s*(?:to|and|-|–)\s*10\b", re.IGNORECASE)
 
@@ -108,7 +114,8 @@ class EpisodicV2Agent(MemoryAgent):
                  max_new_tokens: int = 512, temperature: float = 0.0,
                  reflection_max_new_tokens: int = 200, recency_decay: float = 0.99,
                  cache: Optional[LLMCallCache] = None, rating_prompt: str = "v1",
-                 reflection_prompt: str = "v1", reflection_slots: Optional[int] = None):
+                 reflection_prompt: str = "v1", reflection_slots: Optional[int] = None,
+                 memory_order: str = "rank"):
         weights = dict(retrieval_weights or WEIGHTS)
         if set(weights) != set(WEIGHTS):
             raise ValueError(f"retrieval_weights needs exactly {sorted(WEIGHTS)}, got {sorted(weights)}")
@@ -118,7 +125,9 @@ class EpisodicV2Agent(MemoryAgent):
             raise ValueError("recency_decay must be in (0, 1]")
         if reflection_slots is not None and (type(reflection_slots) is not int or reflection_slots < 0):
             raise ValueError("reflection_slots must be a whole number, or absent")
-        self.system_prompt = prompting.load_prompt(SYSTEM_PROMPT_FILE)
+        self.memory_order = prompting.check_memory_order(memory_order)
+        self.system_prompt = prompting.load_prompt(
+            TIME_ORDER_PROMPT_FILE if memory_order == "time" else SYSTEM_PROMPT_FILE)
         self.rating_prompt = load_rating_prompt(rating_prompt)
         self.importance_rule = importance_rule(rating_prompt)
         self.reflection_prompt = load_reflection_prompt(reflection_prompt)
@@ -256,7 +265,11 @@ class EpisodicV2Agent(MemoryAgent):
             details["reflection_slots"] = self.reflection_slots
         record = RetrievalRecord(turn.turn_id, turn.observation, items, (time.perf_counter() - t0) * 1000,
                                  details)
-        return format_memory_lines(items), record
+        if self.memory_order == "rank":
+            return format_memory_lines(items), record
+        listed = prompting.oldest_first(items, [r[0] for r in rows])
+        details.update(memory_order="time", prompt_order=[i["memory_id"] for i in listed])
+        return format_memory_lines(listed), record
 
     def generate(self, turn: Turn, retrieved_context: str) -> GenerationRecord:
         system = prompting.system_with_rule(self.system_prompt, turn.metadata.get(prompting.BENCHMARK_RULE_KEY))
