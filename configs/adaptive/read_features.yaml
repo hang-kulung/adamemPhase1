@@ -1,0 +1,76 @@
+seed: 1337
+strategies: [rag, episodic, mem1]
+weak_win_threshold: 4
+
+paths:
+  root: /home/hang_kulung21/Downloads/Major/adamem_MLP
+  runs_root: "full_benchmark_runs(1)"
+  adamem_manifest: "full_benchmark_runs(1)/adamem_agents_full/adamem_task_manifest.json"
+  judge:
+    adamem: judge/adamem_judge_claude-haiku-5-5_v4/items.jsonl
+    locomo: judge/locomo_judge_claude-haiku-5-5_v3/items.jsonl
+  output_dir: datasets/read_mlp
+
+# Stage A acceptance checks (fail loudly on any difference)
+expected:
+  adamem:
+    questions: 646
+    pct_ans_ge4: {rag: 43.3, episodic: 29.7, mem1: 46.7}
+    label_source: {score: 338, context: 60, split: 156, excluded: 92}
+  locomo:
+    questions: 1111
+    pct_ans_ge4: {rag: 63.5, episodic: 50.0, mem1: 41.4}
+    label_source: {score: 416, context: 123, split: 462, excluded: 110}
+
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  device: cpu
+  topk: 5
+  check_tolerance: 1.0e-3
+  recent_turns: 3
+
+# Stage B sample runs (--allow-missing); a run folder = <session_id>/<strategy>/seed1337
+sample_sessions:
+  adamem: [S001__T01, S002__T02]
+  locomo: [locomo_conv-26_s01, locomo_conv-30_s01]
+seed_dir: seed1337
+
+question_words: [what, when, where, who, whom, whose, which, why, how]
+
+# Whole word/phrase, case-insensitive. "may" is handled only via time_regex.
+keywords:
+  f02_time: [when, what time, what date, which day, which month, which year, how long, how old, how often, since, until, before, after, during, earlier, later, ago, first, last, next, previous, today, tonight, yesterday, tomorrow, week, weekend, month, year, date, day, time, schedule, deadline, duration,
+    january, february, march, april, june, july, august, september, october, november, december,
+    monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+  f03_count_compare: [how many, how much, number of, count, total, sum, average, list, name all, all the, every, each, both, which ones, what are, compare, comparison, difference, differ, versus, vs, more than, less than, fewer, most, least, highest, lowest, cheapest, better, combined, altogether, in common]
+  f04_update: [current, currently, now, latest, newest, most recent, recently, still, anymore, no longer, updated, update, changed, change, revised, corrected, instead, replaced, new, final, finally, as of, so far, at present]
+  f05_document_tool: [document, doc, file, pdf, report, page, table, spreadsheet, attachment, email, record, log, database, query, search, tool, API, response, output, result, returned, according to, mentioned in, shown, listed, calculate, code, error, status]
+  f06_multistep: [why, because, reason, for which, cause, caused, led to, result in, due to, so that, how did, how would, based on, given, considering, taking into account, therefore, should, recommend, suggest, best, would, could, might, likely, if, suitable, plan, decide, which option, what next, affect, impact, relationship between]
+
+time_regex:
+  - '\b\d{4}-\d{1,2}-\d{1,2}\b'
+  - '\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b'
+  - '\b(?:19|20)\d{2}\b'
+  - '\b\d{1,2}(?::\d{2})?\s?(?:am|pm|a\.m\.|p\.m\.)(?!\w)'
+  - '\b\d{1,2}:\d{2}\b'
+  - '\bmay\s+\d{1,2}(?:st|nd|rd|th)?\b'
+  - '\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?may\b'
+  - '\bmay,?\s+(?:19|20)\d{2}\b'
+  - '\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b'
+  - '\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b'
+
+locomo_categories: {1: multi-hop, 2: temporal, 3: open-domain, 4: single-hop}
+
+splits:
+  path: datasets/read_mlp/splits.json
+  adamem: {heldout_per_domain: 2, n_folds: 5}
+  locomo: {heldout: 2, fold_sizes: [2, 2, 2, 1, 1]}
+  max_redraws: 10000
+  balance_trials: 20000
+
+near_constant_std: 0.001
+flag_rate_bounds: [0.05, 0.60]
+
+# Sessions whose manifest evaluation turn is the question turn but a paraphrase of the query
+# (accepted by the user; text assertion skipped, turn still removed).
+eval_text_mismatch_accepted: [S009__T05, S032__T03, S035__T04]

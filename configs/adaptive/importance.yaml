@@ -1,0 +1,60 @@
+paths:
+  root: /home/hang_kulung21/Downloads/Major/adamem_MLP
+  runs_root: "full_benchmark_runs(1)"
+  adamem_manifest: "full_benchmark_runs(1)/adamem_agents_full/adamem_task_manifest.json"
+  judge:
+    adamem: judge/adamem_judge_claude-haiku-5-5_v4/items.jsonl
+    locomo: judge/locomo_judge_claude-haiku-5-5_v3/items.jsonl
+  splits: datasets/read_mlp/splits.json
+  output_dir: datasets/importance
+  results_dir: results/importance
+
+seed: 1337
+
+# Header patterns removed from each stored turn (same as write_mlp/config.yaml)
+prefix:
+  adamem: '^\[turn \d+ \| [^\]]+\]\s*'
+  locomo: '^\[[^\]]+\]\s*[^:]+:\s*'
+
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  device: cpu
+  dim: 384
+  batch_size: 32
+  max_tokens: 512
+
+# Run folders whose ingest turns must agree
+stores: [rag, episodic]
+seed_dir: seed1337
+
+# AdaMem question turns are dropped, except these (each must also be evidence)
+keep_question_turns: [S010_T0020]
+
+# Stage A acceptance checks
+expected:
+  adamem: {rows: 2017, label_1: 426}
+  locomo: {rows: 4725, label_1: 922}
+
+# Stage C: logistic regression on the 384 embedding values (dev rows only)
+stage_c:
+  c_grid: [0.001, 0.01, 0.1, 1, 10]
+  recall_target: 0.9        # share written when this share of evidence is kept
+  bootstrap_draws: 2000     # whole-group bootstrap, resampled within benchmark
+  ci: 0.95
+  length_feature: log1p_word_count
+
+# Stage D: MLP (Linear -> ReLU -> Dropout blocks, 1 output), dev rows only
+stage_d:
+  grid:
+    hidden: [[32], [64, 32], [128, 64, 32]]
+    dropout: [0.2, 0.4]
+    weight_decay: [0.0001, 0.01]
+  lr: 0.001
+  batch_size: 64
+  clip_norm: 1.0
+  max_epochs: 100
+  patience: 10
+  seeds: [1337, 1338, 1339, 1340, 1341]   # 5 seeds; the first is the global seed
+  bootstrap_draws: 2000
+  ci: 0.95
+  recall_target: 0.9

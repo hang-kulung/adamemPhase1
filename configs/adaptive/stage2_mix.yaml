@@ -1,0 +1,54 @@
+# Stage 2: adaptive memory, mix mode, gated stores. Mock LLM, real BGE, dev sessions only.
+# Paths are relative to the repo root unless absolute. No held-out data, no real models, no judge.
+stage: 2
+mode: mix
+seeds: [1337]
+benches: [adamem, locomo]
+
+# Four configurations. Each is one strategy in the run.
+configurations:
+  adaptive_full: full
+  adaptive_no_scorer: no_scorer
+  adaptive_no_router: no_router
+  adaptive_no_selector: no_selector
+
+# Context budget for the memory lines (Qwen2.5-7B exact token counts).
+budget_tokens: 800
+top_k: 5
+recency_decay: 0.99
+episodic_weights: {recency: 0.5, relevance: 3.0, importance: 2.0}
+
+answer:
+  max_new_tokens: 128
+  temperature: 0.0
+
+system_prompt: agents/adaptive/prompts/system.md
+
+tokenizer:
+  tokenizer_json: /home/hang_kulung21/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B/snapshots/d149729398750b98c0af14eb82c78cfe92750796/tokenizer.json
+
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  device: cpu
+  dim: 384
+  max_tokens: 512
+  batch_size: 32
+
+# Header patterns removed before write features and importance (same as write_mlp / importance configs)
+prefix:
+  adamem: '^\[turn \d+ \| [^\]]+\]\s*'
+  locomo: '^\[[^\]]+\]\s*[^:]+:\s*'
+
+tasks:
+  adamem: {task_type: factual_recall, reward_type: dense}
+  locomo: {task_type: factual_recall, reward_type: dense}
+
+# Dev scope only: the dev split of the saved reference datasets decides which folders are opened.
+data:
+  runs_root: /home/hang_kulung21/Downloads/Major/adamem_MLP/full_benchmark_runs(1)
+  seed_dir: seed1337
+  group_csvs:
+    - /home/hang_kulung21/Downloads/Major/adamem_MLP/datasets/read_mlp/read_mlp_dataset.csv
+    - /home/hang_kulung21/Downloads/Major/adamem_MLP/datasets/write_mlp/write_mlp_dataset.csv
+
+output_root: outputs/adaptive_stage2

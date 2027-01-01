@@ -1,0 +1,71 @@
+paths:
+  root: /home/hang_kulung21/Downloads/Major/adamem_MLP
+  runs_root: "full_benchmark_runs(1)"
+  adamem_manifest: "full_benchmark_runs(1)/adamem_agents_full/adamem_task_manifest.json"
+  judge:
+    adamem: judge/adamem_judge_claude-haiku-5-5_v4/items.jsonl
+    locomo: judge/locomo_judge_claude-haiku-5-5_v3/items.jsonl
+  splits: datasets/read_mlp/splits.json
+  output_dir: datasets/write_mlp
+
+seed_dir: seed1337
+seed: 1337
+success_threshold: 4
+
+# Carried into data_card.md
+data_card_notes:
+  - "Stage A's first run printed the label case of one held-out row (AdaMem S010_T0020). No text or features were printed, and nothing was changed because of it."
+  - "Flags w05-w11 are matched with \"[shares an image: ...]\" captions removed. The stored text and every other feature keep the captions."
+  - "\"next to\" does not count as the w05 time keyword \"next\"."
+
+# Removed from the text before matching w05-w11 only
+flag_caption_pattern: '\[shares an image:[^\]]*\]'
+# Phrases removed before matching that flag, so their words do not count
+ignored_phrases:
+  w05_time: [next to]
+
+prefix:
+  adamem: '^\[turn \d+ \| [^\]]+\]\s*'
+  locomo: '^\[[^\]]+\]\s*[^:]+:\s*'
+
+embedding:
+  model: BAAI/bge-small-en-v1.5
+  device: cpu
+  recent_turns: 5
+
+n_examples: 5
+# Stage B warns when a flag fires outside this share of dev rows
+flag_rate_bounds: [0.03, 0.80]
+
+# Case-insensitive, whole words or phrases; curly apostrophes are normalised.
+# "may" counts as time only via time_regex (next to a number).
+keywords:
+  w05_time: [today, tomorrow, yesterday, tonight, ago, last, next, week, weekend, month, year, morning, afternoon, evening, deadline, date, schedule, soon, later, recently, since, until,
+    monday, tuesday, wednesday, thursday, friday, saturday, sunday,
+    january, february, march, april, june, july, august, september, october, november, december]
+  w06_number: [two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, twenty, thirty, forty, fifty, hundred, thousand, million, half, dozen, percent, dollars]
+  w07_update: [actually, instead, change, changed, switch, update, updated, correction, correct that, no longer, not anymore, cancel, cancelled, replace, rather, scratch that, turns out, just found out, moved, rescheduled, now]
+  w08_preference: [prefer, preferred, favorite, favourite, like, love, hate, dislike, enjoy, want, need, must, should, only, never, always, avoid, allergic, vegetarian, budget, limit, cap, at most, at least, require, requires, policy]
+  w09_personal: [I am, "I'm", I was, I have, "I've", I had, I went, I did, I got, I started, I joined, I moved, I bought, I made, I work, I live, my, we went, we had, our]
+  w10_plan: [will, "I'll", going to, gonna, plan, planning, book, booking, remind, intend, decided, "let's", schedule, arrange, sign up, looking forward]
+  w11_doc_tool: [file, document, report, spreadsheet, table, email, attached, search, found, result, results, output, record, log, database, API, according to, shows, image, photo]
+
+# Clock times and dates (same patterns as the Read MLP)
+time_regex:
+  - '\b\d{4}-\d{1,2}-\d{1,2}\b'
+  - '\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b'
+  - '\b(?:19|20)\d{2}\b'
+  - '\b\d{1,2}(?::\d{2})?\s?(?:am|pm|a\.m\.|p\.m\.)(?!\w)'
+  - '\b\d{1,2}:\d{2}\b'
+  - '\bmay\s+\d{1,2}(?:st|nd|rd|th)?\b'
+  - '\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?may\b'
+  - '\bmay,?\s+(?:19|20)\d{2}\b'
+  - '\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b'
+  - '\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b'
+# judge strategy -> prefix of its ids in ctx_supporting_ids
+stores: {rag: rag_, episodic: epi_}
+
+# Stage A acceptance checks
+expected:
+  adamem: {rag: 79, epi: 12, both: 48, excluded: 287, total: 426}
+  locomo: {rag: 334, epi: 63, both: 245, excluded: 280, total: 922}
